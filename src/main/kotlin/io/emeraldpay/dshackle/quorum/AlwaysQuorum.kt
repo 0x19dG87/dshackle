@@ -42,10 +42,9 @@ open class AlwaysQuorum : CallQuorum {
     }
 
     private fun isNonRetryableError(error: ChainCallError): Boolean {
-        // Check message first - execution reverted can come with various codes
-        if (error.message.contains("execution reverted", ignoreCase = true) ||
-            error.message.contains("VM Exception while processing transaction: revert", ignoreCase = true)
-        ) {
+        // Check message first - EVM execution errors can come with various codes
+        // and are deterministic, so another upstream would return the same error
+        if (EXECUTION_ERRORS.any { error.message.contains(it, ignoreCase = true) }) {
             return true
         }
         // Non-retryable error codes
@@ -99,5 +98,16 @@ open class AlwaysQuorum : CallQuorum {
 
     override fun toString(): String {
         return "Quorum: Accept Any"
+    }
+
+    companion object {
+        private val EXECUTION_ERRORS = listOf(
+            "execution reverted",
+            "VM Exception while processing transaction: revert",
+            // old Solidity (pre-REVERT opcode) compiles `throw` and unknown selectors into an invalid jump
+            "invalid jump destination",
+            "invalid opcode",
+            "stack underflow",
+        )
     }
 }

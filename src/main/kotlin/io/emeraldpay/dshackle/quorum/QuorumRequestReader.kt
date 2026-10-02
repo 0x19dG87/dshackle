@@ -271,6 +271,11 @@ class QuorumRequestReader(
                 val err = handleError(q.getError(), key.id, resolvedBy)
                 log.debug("Quorum is failed. Method ${key.method}, message ${err.message}")
                 Mono.error(err)
+            } else if (q.getError() != null) {
+                // all upstreams were tried and returned retryable errors, return the last one instead of a generic message
+                val err = handleError(q.getError(), key.id, resolvedBy())
+                log.debug("Quorum is not resolved, returning last upstream error. Method ${key.method}, message ${err.message}")
+                Mono.error(err)
             } else {
                 log.warn("Did not get any result from upstream. Method [${key.method}] using [$q]")
                 noResponse(key.method, q)

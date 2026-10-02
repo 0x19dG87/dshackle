@@ -56,6 +56,25 @@ class AlwaysQuorumSpec extends Specification {
         }
     }
 
+    def "Failed if EVM execution error received"() {
+        setup:
+        def quorum = new AlwaysQuorum()
+        def up = Stub(Upstream)
+        when:
+        quorum.record(new ChainException(new ChainResponse.NumberId(1), new ChainCallError(-32000, message), [], true, null), null, up)
+        then:
+        quorum.isFailed()
+        !quorum.isResolved()
+        quorum.getError().message == message
+        where:
+        message << [
+                "execution reverted",
+                "invalid jump destination",
+                "invalid opcode: INVALID",
+                "stack underflow (0 <=> 1)",
+        ]
+    }
+
     def "Resolved if result received"() {
         setup:
         def quorum = new AlwaysQuorum()

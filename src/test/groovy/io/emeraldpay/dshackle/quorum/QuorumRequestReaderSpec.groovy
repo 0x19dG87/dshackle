@@ -291,6 +291,37 @@ class QuorumRequestReaderSpec extends Specification {
                 .verify(Duration.ofSeconds(2))
     }
 
+    def "always-quorum - return last upstream error if all failed with retryable error"() {
+        setup:
+        def api = Mock(Reader) {
+            _ * read(new ChainRequest("eth_test", new ListParams())) >> Mono.just(ChainResponse.error(-32000, "header not found"))
+        }
+        def up = Mock(Upstream) {
+            _ * isAvailable() >> true
+            _ * getId() >> "id"
+            _ * getRole() >> UpstreamsConfig.UpstreamRole.PRIMARY
+            _ * getChain() >> Chain.ETHEREUM__MAINNET
+            _ * getLabels() >> []
+            _ * getMethods() >> new DirectCallMethods(["eth_test"])
+            _ * getIngressReader() >> api
+        }
+        def apis = new FilteredApis(
+                Chain.ETHEREUM__MAINNET,
+                [up], Selector.empty
+        )
+        def reader = new QuorumRequestReader(apis, new AlwaysQuorum())
+
+        when:
+        def act = reader.read(new ChainRequest("eth_test", new ListParams()))
+
+        then:
+        StepVerifier.create(act)
+                .expectErrorMatches { t ->
+                    t instanceof ChainException && t.message == "header not found" && t.error.code == -32000
+                }
+                .verify(Duration.ofSeconds(5))
+    }
+
     def "Return error is upstream returned it"() {
         setup:
         def up = Mock(Upstream) {
