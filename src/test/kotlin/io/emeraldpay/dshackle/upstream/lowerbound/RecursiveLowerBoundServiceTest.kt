@@ -258,8 +258,8 @@ class RecursiveLowerBoundServiceTest {
         }
         val reader = mock<ChainReader> {
             on { read(any()) } doAnswer { inv ->
-                val block = ((inv.getArgument<ChainRequest>(0).params as ListParams).list[2] as String)
-                    .removePrefix("0x").toLong(16)
+                val blockParam = (inv.getArgument<ChainRequest>(0).params as ListParams).list[2] as String
+                val block = if (blockParam == "latest") height else blockParam.removePrefix("0x").toLong(16)
                 // defer: HttpReader re-sends the request on every retry
                 Mono.defer {
                     if (block >= available) {
