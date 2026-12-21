@@ -20,11 +20,13 @@ open class RecursiveLowerBound(
     protected val nonRetryableErrors: Set<String>,
     protected val lowerBounds: LowerBounds,
     protected val nonRetryableErrorPatters: Set<Regex> = setOf(),
+    // split the plain search at the bound in use first, so it is re-tested every cycle
+    private val retest: Boolean = false,
 ) {
     protected val log = LoggerFactory.getLogger(this::class.java)
 
     fun recursiveDetectLowerBound(hasData: (Long) -> Mono<ChainResponse>): Flux<LowerBoundData> {
-        return initialRange()
+        return (if (retest) splitAtCurrentBound(hasData) else initialRange())
             .expand { data ->
                 if (data.found) {
                     Mono.empty()
@@ -120,6 +122,75 @@ open class RecursiveLowerBound(
             )
     }
 
+    /**
+     * The start of the contiguous data range that ends at the head: the lowest block b such
+     * that every probe in [b, head] found data. It gallops down from the head (steps 1024, 2048,
+     * ...) until a probe misses, then bisects between the miss and the last hit.
+     *
+     * Unlike [recursiveDetectLowerBoundWithOffset] it never trusts a single old block: a node that
+     * keeps early history plus a recent window (reth with pruned receipts) has a gap in between,
+     * and the binary search from genesis or the check of the previous bound lands in the early
+     * part and reports 1. Here the gap stops the gallop, so the bound is the window's start.
+     *
+     * A probe that fails with [emptyBlockError] says nothing about the data (the block has no
+     * transactions to check), so it moves up to [maxLimit] blocks left; a run of only empty
+     * blocks counts as a hit.
+     */
+    fun detectContiguousLowerBound(
+        maxLimit: Int,
+        emptyBlockError: String,
+        hasData: (Long) -> Mono<ChainResponse>,
+    ): Flux<LowerBoundData> {
+        val head = upstream.getHead().getCurrentHeight() ?: return Flux.empty()
+
+        // the block at or just left of [block] where data was found; empty when there is none
+        fun probe(block: Long): Mono<Long> {
+            fun at(current: Long, left: Int): Mono<Long> {
+                if (current < 1) {
+                    return Mono.just(block)
+                }
+                return hasData(current)
+                    .retryWhen(retrySpec(current, nonRetryableErrors))
+                    .flatMap(ChainResponse::requireResult)
+                    .map { current }
+                    .onErrorResume { err ->
+                        if (err.message?.contains(emptyBlockError) == true) {
+                            if (left > 0) at(current - 1, left - 1) else Mono.just(block)
+                        } else {
+                            Mono.empty()
+                        }
+                    }
+            }
+            return at(block, maxLimit)
+        }
+
+        // invariant: no data at [missing], data at [good]
+        fun bisect(missing: Long, good: Long): Mono<Long> {
+            if (good - missing <= 1) {
+                return Mono.just(good)
+            }
+            val middle = missing + (good - missing) / 2
+            return probe(middle)
+                .filter { it > missing }
+                .flatMap { bisect(missing, it) }
+                .switchIfEmpty(Mono.defer { bisect(middle, good) })
+        }
+
+        fun gallop(good: Long, step: Long): Mono<Long> {
+            if (good <= 1) {
+                return Mono.just(1)
+            }
+            val next = maxOf(1, good - step)
+            return probe(next)
+                .flatMap { gallop(it, step * 2) }
+                .switchIfEmpty(Mono.defer { bisect(next, good) })
+        }
+
+        return gallop(head, INITIAL_STEP)
+            .map { LowerBoundData(it, type) }
+            .toFlux()
+    }
+
     protected fun shiftLeftAndSearch(
         currentData: LowerBoundBinarySearchData,
         currentMiddle: Long,
@@ -164,6 +235,23 @@ open class RecursiveLowerBound(
                 // in terms of the whole calculation we haven't found the bound
                 LowerBoundBinarySearchData(it.left, it.right, it.current)
             }
+    }
+
+    // the first split is at the bound in use (a live one included), not the middle: the block below it
+    // picks the side, so a bound from a failed call is checked and the bound can also go down
+    private fun splitAtCurrentBound(hasData: (Long) -> Mono<ChainResponse>): Mono<LowerBoundBinarySearchData> {
+        val current = lowerBounds.getLastBound(type)
+        val head = upstream.getHead().getCurrentHeight()
+        if (current == null || current.lowerBound <= 1 || head == null || current.lowerBound > head) {
+            return initialRange()
+        }
+        lowerBounds.setSplitBound(current)
+        val below = current.lowerBound - 1
+        return hasData(below)
+            .retryWhen(retrySpec(below, nonRetryableErrors))
+            .flatMap(ChainResponse::requireResult)
+            .map { LowerBoundBinarySearchData(0, below - 1, below) }
+            .onErrorReturn(LowerBoundBinarySearchData(current.lowerBound, head))
     }
 
     protected open fun initialRange(): Mono<LowerBoundBinarySearchData> {
@@ -233,5 +321,8 @@ open class RecursiveLowerBound(
     companion object {
         // ponytail: ~70 min per block at max backoff, then the block counts as "no data"
         private const val MAX_RETRIES = 30L
+
+        // first gallop step below the head, doubled after every hit
+        private const val INITIAL_STEP = 1024L
     }
 }

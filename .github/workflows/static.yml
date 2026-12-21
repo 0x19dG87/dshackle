@@ -18,18 +18,25 @@ concurrency:
   group: "pages"
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   # Single deploy job since we're just deploying
   deploy:
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      # The action commits the built site and pushes it to the gh-pages
+      # branch with the token of the checkout.
+      contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: asciidoctor-ghpages
-        uses: manoelcampos/asciidoctor-ghpages-action@v2
+        uses: manoelcampos/asciidoctor-ghpages-action@b67feb434bb6455d316c4c26372e99b480a653fe # v2.4.0
         env:
           PREFIX: ${{ github.server_url }}/${{ github.repository }}/tree/master/docs/
         with:

@@ -4,21 +4,37 @@ on:
     types: [created]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+# Publishing is never cancelled. One group per tag, so a release can neither
+# cancel nor replace the pending run of another tag.
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   publish-docker:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref }}
           submodules: recursive
       - name: Set up JDK
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'zulu'
           java-version: 25
       - name: Setup gradle
-        uses: gradle/gradle-build-action@v3
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          # Release builds never restore a cache: a poisoned cache entry
+          # would end up in the published artifacts.
+          cache-disabled: true
+          # Keeps the open-source cache if the cache is ever turned back on.
+          cache-provider: basic
       - name: Upload to Docker
         run: make jib
         env:
@@ -27,25 +43,30 @@ jobs:
 
   publish-github:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # upload the zip asset to the GitHub release
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref }}
           submodules: recursive
       - name: Set up JDK
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: 'zulu'
           java-version: 25
       - name: Setup gradle
-        uses: gradle/gradle-build-action@v3
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          # Release builds never restore a cache: a poisoned cache entry
+          # would end up in the published artifacts.
+          cache-disabled: true
+          # Keeps the open-source cache if the cache is ever turned back on.
+          cache-provider: basic
       - name: Build zip
         run: make distZip
       - name: Upload Release
-        id: upload-release-asset
-        uses: svenstaro/upload-release-action@v2
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          tag: ${{ github.ref }}
-          file: ./build/distributions/*.zip
-          file_glob: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" ./build/distributions/*.zip --repo "$GITHUB_REPOSITORY"
