@@ -19,7 +19,8 @@ cache:
     heights: 512          # height to block hash mappings
     txs: 4000             # transactions
     receipt-blocks: 6     # receipts for about this many blocks (200 per block)
-    receipt-min-depth: 6  # cache a receipt only if its block is this deep under the head
+  reorg-depth:            # optional, per chain; the defaults are listed below
+    bsc: 8
 ----
 
 The memory cache is filled with:
@@ -37,25 +38,55 @@ Requests answered without an upstream call:
 | `eth_blockNumber`
 | the chain head height (the highest head of the upstreams, as fresh as their head polling or WS subscription)
 
-| `eth_getBlockByNumber(n, false)`, `eth_getBlockByNumber("latest", false)`
-| the block cache, when the block is there and not above the head
+| `eth_getBlockByNumber("latest", false)`
+| the head block
+
+| `eth_getBlockByNumber(n, false)`
+| the block cache, for blocks at least `reorg-depth` under the head
 
 | `eth_getBlockByHash(h, false)`
 | the block cache, Redis
 
 | `eth_getTransactionByHash`
-| the transaction cache, Redis
+| the transaction cache, Redis, for transactions at least `reorg-depth` under the head
 
 | `eth_getTransactionReceipt`
-| the receipt cache, Redis
+| the receipt cache, Redis, for receipts at least `reorg-depth` under the head
 |===
 
 On a miss the request goes to an upstream. Requests that select upstreams by labels skip the head and block cache.
 Calls with transaction details (`true`), `eth_call` and `eth_getLogs` are not cached.
 
-Receipts are cached only for blocks at least `receipt-min-depth` blocks under the head, which protects against reorgs.
-Clients polling for the receipt of a fresh transaction miss the cache with the default of 6.
-With `receipt-min-depth: 0` such receipts are cached right away; a receipt replaced by a reorg deeper than the blocks kept in memory may then be served until it's evicted.
+[#reorg-depth]
+==== Reorg depth
+
+A reorg can replace the latest blocks of a chain, and with them the transactions and receipts in those blocks.
+So blocks by number, transactions and receipts are cached only when their block is at least `reorg-depth` blocks under the head at the time they are fetched: the cache never answers with data of an orphaned block, as long as reorgs stay within that depth.
+Requests for newer data go to an upstream.
+`latest`, `eth_blockNumber` and blocks by hash are always answered from the head and the cache.
+
+[cols="3,1"]
+|===
+| Chain | Default `reorg-depth`
+
+| ethereum, gnosis, bsc
+| 5
+
+| polygon
+| 64
+
+| arbitrum, optimism, base, unichain, linea, scroll
+| 3
+
+| others
+| 6
+|===
+
+`cache.reorg-depth` overrides it per chain, by any of the chain's names, and `default` sets it for every chain not listed.
+`0` caches everything right away, at the risk of a stale answer after a reorg.
+Set it above the deepest reorg seen on the chain: Dshackle logs each one as `Reorg on <chain> at height <n>`, and the nodes log them too.
+
+Dshackle also evicts the data of replaced blocks: it detects a reorg when the head brings a new block at a known height, or a block whose parent differs from the block cached at the parent's height, and follows the parents down while they are cached.
 
 The hit rate is reported by the `cache.requests` metric (`dshackle_cache_requests_total` in Prometheus) with tags `cache` (`blocks`, `height`, `tx`, `receipts`), `chain` and `result` (`hit` or `miss`).
 

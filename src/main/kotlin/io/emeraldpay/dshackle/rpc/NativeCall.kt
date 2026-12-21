@@ -514,7 +514,7 @@ open class NativeCall(
             }
             val block = BlockContainer.fromEthereumJson(value, result.resolvedUpstreamData.firstOrNull()?.id ?: "")
             if (!block.full) {
-                ctx.upstream.caches.cache(Caches.Tag.REQUESTED, block)
+                ctx.upstream.caches.cache(Caches.Tag.REQUESTED, block, method == "eth_getBlockByNumber")
             }
         } catch (e: Exception) {
             log.debug("Block of {} not cached: {}", method, e.message)

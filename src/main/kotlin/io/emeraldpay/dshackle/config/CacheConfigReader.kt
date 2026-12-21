@@ -15,8 +15,11 @@
  */
 package io.emeraldpay.dshackle.config
 
+import io.emeraldpay.dshackle.Chain
+import io.emeraldpay.dshackle.Global
 import io.emeraldpay.dshackle.foundation.YamlConfigReader
 import org.yaml.snakeyaml.nodes.MappingNode
+import org.yaml.snakeyaml.nodes.ScalarNode
 
 class CacheConfigReader : YamlConfigReader<CacheConfig>() {
 
@@ -48,9 +51,23 @@ class CacheConfigReader : YamlConfigReader<CacheConfig>() {
                 getValueAsInt(memNode, "heights")?.let { config.memory.heights = it }
                 getValueAsInt(memNode, "txs")?.let { config.memory.txs = it }
                 getValueAsInt(memNode, "receipt-blocks")?.let { config.memory.receiptBlocks = it }
-                getValueAsInt(memNode, "receipt-min-depth")?.let { config.memory.receiptMinDepth = it }
             }
-            if (config.redis == null && memory == null) {
+            val reorg = getMapping(node, "reorg-depth")
+            reorg?.value?.forEach { tuple ->
+                val name = (tuple.keyNode as ScalarNode).value
+                val depth = getValueAsInt(reorg, name)?.takeIf { it >= 0 }
+                    ?: throw IllegalArgumentException("cache.reorg-depth.$name must be a number >= 0")
+                if (name == "default") {
+                    config.defaultReorgDepth = depth
+                } else {
+                    val chain = Global.chainById(name)
+                    if (chain == Chain.UNSPECIFIED) {
+                        throw IllegalArgumentException("Unknown chain in cache.reorg-depth: $name")
+                    }
+                    config.reorgDepth += chain to depth
+                }
+            }
+            if (config.redis == null && memory == null && reorg == null) {
                 return null
             }
             config

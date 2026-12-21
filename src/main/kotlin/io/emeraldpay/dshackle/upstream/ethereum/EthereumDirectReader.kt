@@ -72,13 +72,13 @@ class EthereumDirectReader(
         blockReader = object : Reader<Request<BlockHash>, Result<BlockContainer>> {
             override fun read(key: Request<BlockHash>): Mono<Result<BlockContainer>> {
                 val request = ChainRequest("eth_getBlockByHash", ListParams(key.requestBy.toHex(), false))
-                return readBlock(request, key.requestBy.toHex(), key.upstreamFilter.matcher, key.upstreamFilter.sort)
+                return readBlock(request, key.requestBy.toHex(), key.upstreamFilter.matcher, key.upstreamFilter.sort, byHeight = false)
             }
         }
         blockByHeightReader = object : Reader<Request<Long>, Result<BlockContainer>> {
             override fun read(key: Request<Long>): Mono<Result<BlockContainer>> {
                 val request = ChainRequest("eth_getBlockByNumber", ListParams(HexQuantity.from(key.requestBy).toHex(), false))
-                return readBlock(request, key.toString(), key.upstreamFilter.matcher, key.upstreamFilter.sort)
+                return readBlock(request, key.toString(), key.upstreamFilter.matcher, key.upstreamFilter.sort, byHeight = true)
             }
         }
         txReader = object : Reader<Request<TransactionId>, Result<TxContainer>> {
@@ -119,6 +119,7 @@ class EthereumDirectReader(
                     key.toString(),
                     Selector.empty,
                     tag?.getSort() ?: Selector.Sort.default,
+                    byHeight = true,
                 )
             }
         }
@@ -213,6 +214,7 @@ class EthereumDirectReader(
         id: String,
         matcher: Selector.Matcher = Selector.empty,
         sort: Selector.Sort = Selector.Sort.default,
+        byHeight: Boolean,
     ): Mono<Result<BlockContainer>> {
         return readWithQuorum(request, matcher, sort)
             .timeout(Duration.ofSeconds(5), Mono.error(TimeoutException("Block not read $id")))
@@ -234,7 +236,7 @@ class EthereumDirectReader(
                 }
             }
             .doOnNext { block ->
-                caches.cache(Caches.Tag.REQUESTED, block.data)
+                caches.cache(Caches.Tag.REQUESTED, block.data, byHeight)
             }.onErrorResume {
                 Mono.error(ChainException(request.id, ExceptionUtils.getRootCauseMessage(it)))
             }

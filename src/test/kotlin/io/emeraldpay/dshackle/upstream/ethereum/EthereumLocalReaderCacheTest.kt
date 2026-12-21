@@ -39,22 +39,28 @@ class EthereumLocalReaderCacheTest {
     }
 
     @Test
-    fun `block by number is answered from the cache`() {
+    fun `block by number is answered from the settled blocks of the cache, latest from the head block`() {
         val json = """{"number":"0xff","hash":"0x${"a".repeat(64)}","parentHash":"0x${"c".repeat(64)}","timestamp":"0x1","difficulty":"0x0","transactions":["0x${"b".repeat(64)}"]}"""
+        val block = BlockContainer.fromEthereumJson(json.toByteArray(), "up")
         val caching = mock<EthereumCachingReader> {
-            on { cachedBlockByHeight(0xff) } doReturn Mono.just(BlockContainer.fromEthereumJson(json.toByteArray(), "up"))
+            on { settledBlockByHeight(0xff) } doReturn Mono.just(block)
+            on { cachedBlockByHeight(0x100) } doReturn Mono.just(block)
         }
         val reader = EthereumLocalReader(caching, methods, head)
 
         StepVerifier.create(reader.read(ChainRequest("eth_getBlockByNumber", ListParams("0xff", false))))
             .assertNext { assertEquals(json, String(it.getResult())) }
             .verifyComplete()
+        StepVerifier.create(reader.read(ChainRequest("eth_getBlockByNumber", ListParams("latest", false))))
+            .expectNextCount(1)
+            .verifyComplete()
+        verify(caching, never()).cachedBlockByHeight(0xff)
     }
 
     @Test
     fun `a cache miss and blocks above the head go to an upstream`() {
         val caching = mock<EthereumCachingReader> {
-            on { cachedBlockByHeight(any()) } doReturn Mono.empty()
+            on { settledBlockByHeight(any()) } doReturn Mono.empty()
         }
         val reader = EthereumLocalReader(caching, methods, head)
 
@@ -63,7 +69,7 @@ class EthereumLocalReaderCacheTest {
         StepVerifier.create(reader.read(ChainRequest("eth_getBlockByNumber", ListParams("0x101", false))))
             .verifyComplete()
         assertNull(reader.cacheOnlyRequests(ChainRequest("eth_getBlockByNumber", ListParams("0xff", true))))
-        verify(caching, never()).cachedBlockByHeight(0x101)
+        verify(caching, never()).settledBlockByHeight(0x101)
     }
 
     @Test

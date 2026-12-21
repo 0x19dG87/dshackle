@@ -76,6 +76,10 @@ open class EthereumCachingReader(
     open fun cachedBlockByHeight(height: Long): Mono<BlockContainer> =
         caches.getBlocksByHeight().read(height)
 
+    // the cache only, blocks a reorg can't replace anymore
+    open fun settledBlockByHeight(height: Long): Mono<BlockContainer> =
+        caches.getSettledBlocksByHeight().read(height)
+
     open fun logsByHash(): Reader<BlockId, Result<List<TransactionLogJson>>> {
         return directReader.logsByHashReader
     }

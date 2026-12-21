@@ -36,10 +36,25 @@ open class HeightCache(
         return Mono.justOrEmpty(heights.getIfPresent(key))
     }
 
-    open fun add(block: BlockContainer): BlockId? {
-        val previousId = heights.getIfPresent(block.height)
-        heights.put(block.height, block.hash)
-        return previousId
+    open fun get(height: Long): BlockId? = heights.getIfPresent(height)
+
+    /**
+     * @return the hash of the other block replaced at that height, if any
+     */
+    open fun add(block: BlockContainer): BlockId? = set(block.height, block.hash)
+
+    open fun set(height: Long, hash: BlockId): BlockId? {
+        val previousId = heights.getIfPresent(height)
+        heights.put(height, hash)
+        return previousId?.takeIf { it != hash }
+    }
+
+    open fun remove(height: Long) {
+        heights.invalidate(height)
+    }
+
+    open fun addIfAbsent(block: BlockContainer) {
+        heights.asMap().putIfAbsent(block.height, block.hash)
     }
 
     fun purge() {

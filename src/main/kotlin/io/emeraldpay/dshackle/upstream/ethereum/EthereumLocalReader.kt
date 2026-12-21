@@ -81,15 +81,19 @@ class EthereumLocalReader @JvmOverloads constructor(
                 }
                 val headHeight = head.getCurrentHeight() ?: return null
                 val tag = params.list[0].toString()
-                val height = when {
-                    tag == "latest" -> headHeight
-                    tag.startsWith("0x") -> tag.substring(2).toLongOrNull(16) ?: return null
+                val block = when {
+                    // the head block itself: a reorg replaces the head too, so it's as current as an upstream's answer
+                    tag == "latest" -> reader.cachedBlockByHeight(headHeight)
+                    tag.startsWith("0x") -> {
+                        val height = tag.substring(2).toLongOrNull(16) ?: return null
+                        if (height > headHeight) {
+                            return null
+                        }
+                        reader.settledBlockByHeight(height)
+                    }
                     else -> return null
                 }
-                if (height > headHeight) {
-                    return null
-                }
-                reader.cachedBlockByHeight(height)
+                block
                     .filter { it.json != null && !it.full }
                     .map { ChainResponse(it.json!!, null) }
             }

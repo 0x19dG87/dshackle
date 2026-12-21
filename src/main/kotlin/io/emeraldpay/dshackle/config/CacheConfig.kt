@@ -15,6 +15,8 @@
  */
 package io.emeraldpay.dshackle.config
 
+import io.emeraldpay.dshackle.Chain
+
 class CacheConfig {
 
     var redis: Redis? = null
@@ -26,9 +28,36 @@ class CacheConfig {
         var txs: Int = 125 * 32,
         // receipts are kept for this many blocks
         var receiptBlocks: Int = 6,
-        // a receipt is cached only once its block is this deep under the head, 0 caches it right away
-        var receiptMinDepth: Int = 6,
     )
+
+    // per chain overrides of the reorg depth
+    var reorgDepth: Map<Chain, Int> = emptyMap()
+    var defaultReorgDepth: Int? = null
+
+    /**
+     * Blocks under the head a reorg can still replace. Blocks by number, transactions and receipts are cached
+     * only below that depth, so the cache never answers with data of an orphaned block.
+     */
+    fun reorgDepth(chain: Chain): Int =
+        reorgDepth[chain] ?: defaultReorgDepth ?: DEFAULT_REORG_DEPTHS[chain] ?: FALLBACK_REORG_DEPTH
+
+    companion object {
+        const val FALLBACK_REORG_DEPTH = 6
+
+        // a margin over the deepest reorgs seen; rollups with a sequencer reorg only on its incidents
+        val DEFAULT_REORG_DEPTHS = mapOf(
+            Chain.ETHEREUM__MAINNET to 5,
+            Chain.GNOSIS__MAINNET to 5,
+            Chain.BSC__MAINNET to 5,
+            Chain.POLYGON__MAINNET to 64,
+            Chain.ARBITRUM__MAINNET to 3,
+            Chain.OPTIMISM__MAINNET to 3,
+            Chain.BASE__MAINNET to 3,
+            Chain.UNICHAIN__MAINNET to 3,
+            Chain.LINEA__MAINNET to 3,
+            Chain.SCROLL__MAINNET to 3,
+        )
+    }
 
     class Redis(
         var host: String = "127.0.0.1",

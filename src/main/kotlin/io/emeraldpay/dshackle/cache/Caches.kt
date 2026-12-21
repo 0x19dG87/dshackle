@@ -44,10 +44,17 @@ open class Caches(
     private var redisHeightByHashCache: HeightByHashRedisCache?,
     private val cacheEnabled: Boolean,
     private val chain: Chain = Chain.UNSPECIFIED,
+    // blocks a reorg can still replace: data used to answer by number or by tx is cached only below that depth
+    val reorgDepth: Int = 0,
+    // height -> hash of blocks that were already reorgDepth deep when cached
+    private val settledHeights: HeightCache = HeightCache(),
 ) {
 
     companion object {
         private val log = LoggerFactory.getLogger(Caches::class.java)
+
+        // deeper reorgs are left to the cache size and TTLs
+        private const val MAX_REORG_DEPTH = 64
 
         @JvmStatic
         fun newBuilder(): Builder {
@@ -74,6 +81,7 @@ open class Caches(
     @Volatile
     private var receiptByHash: Reader<TxId, ByteArray>
     private val heightByNumber: Reader<Long, BlockId>
+    private val settledHeightByNumber: Reader<Long, BlockId>
 
     private var head: Head? = null
 
@@ -105,6 +113,7 @@ open class Caches(
         receiptByHash = MetricsTrackingReader(baseReceiptByHash, "receipts", chainCode)
 
         heightByNumber = MetricsTrackingReader(blocksByHeight, "height", chainCode)
+        settledHeightByNumber = MetricsTrackingReader(settledHeights, "height", chainCode)
     }
 
     /**
@@ -170,20 +179,33 @@ open class Caches(
         if (!cacheEnabled) {
             return
         }
-        val currentHeight = head?.getCurrentHeight()
-        if (currentHeight != null && data.height != null && memReceipts.acceptsRecentBlocks(currentHeight - data.height)) {
-            memReceipts.add(data).subscribe()
+        val currentHeight = head?.getCurrentHeight() ?: return
+        val height = data.height ?: return
+        if (!memReceipts.acceptsRecentBlocks(currentHeight - height)) {
+            return
         }
+        memReceipts.add(data).subscribe()
         // TODO move subscription to the caller
         redisReceipts?.add(data)?.subscribe()
+    }
+
+    /**
+     * True when a reorg can't replace the block at that height anymore
+     */
+    fun isSettled(height: Long?): Boolean {
+        if (reorgDepth <= 0) {
+            return true
+        }
+        val headHeight = head?.getCurrentHeight() ?: return false
+        return height != null && headHeight - height >= reorgDepth
     }
 
     fun cache(tag: Tag, tx: TxContainer) {
         if (!cacheEnabled) {
             return
         }
-        // do not cache transactions that are not in a block yet
-        if (tx.blockId == null) {
+        // do not cache transactions that are not in a block yet, or in a block a reorg can still replace
+        if (tx.blockId == null || !isSettled(tx.height)) {
             return
         }
         memTxsByHash.add(tx)
@@ -195,10 +217,16 @@ open class Caches(
         }.subscribe()
     }
 
-    fun cache(tag: Tag, block: BlockContainer) {
+    /**
+     * @param byHeight the block was fetched by its number, so it was the upstream's canonical block at that height;
+     * a block fetched by hash may be an orphaned one
+     */
+    @JvmOverloads
+    fun cache(tag: Tag, block: BlockContainer, byHeight: Boolean = false) {
         if (!cacheEnabled) {
             return
         }
+        val canonical = reorgDepth <= 0 || byHeight
         val job = ArrayList<Mono<Void>>()
 
         redisHeightByHashCache?.add(block)?.let(job::add)
@@ -217,13 +245,13 @@ open class Caches(
             } else {
                 blockOnlyContainer = block
             }
-            memoizeBlock(blockOnlyContainer)
+            memoizeBlock(blockOnlyContainer, fromHead = false, canonical = canonical)
             redisBlocksByHash?.add(blockOnlyContainer)?.let(job::add)
 
             // now cache only transactions
             jsonValue?.let { value ->
                 val plainTransactions = value.transactions.filterIsInstance<TransactionJson>()
-                if (plainTransactions.isNotEmpty()) {
+                if (plainTransactions.isNotEmpty() && canonical && isSettled(block.height)) {
                     val transactions = plainTransactions.map { tx ->
                         TxContainer.from(tx)
                     }
@@ -244,13 +272,54 @@ open class Caches(
 
     /**
      * Cache the block only in memory
+     *
+     * @param fromHead true for a block of the chain head; other blocks may come from a lagging upstream
+     * on an orphaned fork, so they don't replace a known block at their height
+     * @param canonical the block was fetched by its number, see [cache]
      */
-    fun memoizeBlock(block: BlockContainer) {
+    fun memoizeBlock(block: BlockContainer, fromHead: Boolean = true, canonical: Boolean = false) {
         memBlocksByHash.add(block)
         memHeightByHash.add(block)
-        val replaced = blocksByHeight.add(block)
+        if (!fromHead) {
+            blocksByHeight.addIfAbsent(block)
+            if (reorgDepth > 0 && canonical && isSettled(block.height)) {
+                // fetched from an upstream already this deep, so it's the canonical block
+                settledHeights.set(block.height, block.hash)?.let { evict(it) }
+            }
+            return
+        }
         // evict cached transactions if an existing block was updated
-        replaced?.let { evict(it) }
+        blocksByHeight.add(block)?.let { replaced(block.height, it) }
+        evictOrphanedAncestors(block)
+    }
+
+    /**
+     * The head may skip the replaced heights of a reorg and only show the new tip,
+     * so follow its parents down while they differ from the blocks cached at their heights.
+     */
+    private fun evictOrphanedAncestors(block: BlockContainer) {
+        var current = block
+        repeat(MAX_REORG_DEPTH) {
+            val parentHash = current.parentHash ?: return
+            val height = current.height - 1
+            val cached = blocksByHeight.get(height) ?: return
+            if (cached == parentHash) {
+                return
+            }
+            log.info("Reorg on $chain at height $height: evicting cached block $cached")
+            blocksByHeight.set(height, parentHash)
+            replaced(height, cached)
+            current = memBlocksByHash.get(parentHash) ?: return
+        }
+    }
+
+    /**
+     * A reorg replaced the block at that height: even a settled block there is wrong now,
+     * so the next request by number goes to an upstream
+     */
+    private fun replaced(height: Long, blockId: BlockId) {
+        settledHeights.remove(height)
+        evict(blockId)
     }
 
     fun evict(blockId: BlockId) {
@@ -277,6 +346,16 @@ open class Caches(
 
     fun getBlocksByHeight(): Reader<Long, BlockContainer> {
         return BlockByHeight(heightByNumber, blocksByHash)
+    }
+
+    /**
+     * Blocks by height that a reorg can't replace anymore; the head blocks are added only when fetched again that deep
+     */
+    fun getSettledBlocksByHeight(): Reader<Long, BlockContainer> {
+        if (reorgDepth <= 0) {
+            return getBlocksByHeight()
+        }
+        return BlockByHeight(settledHeightByNumber, blocksByHash)
     }
 
     fun getTxByHash(): Reader<TxId, TxContainer> {
@@ -329,6 +408,14 @@ open class Caches(
         private var redisHeightByHashCache: HeightByHashRedisCache? = null
         private var cacheEnabled: Boolean = true
         private var chain: Chain = Chain.UNSPECIFIED
+        private var reorgDepth: Int = 0
+        private var settledHeights: HeightCache? = null
+
+        fun setReorgDepth(depth: Int, settledHeights: HeightCache): Builder {
+            this.reorgDepth = depth
+            this.settledHeights = settledHeights
+            return this
+        }
 
         fun setChain(chain: Chain): Builder {
             this.chain = chain
@@ -396,6 +483,7 @@ open class Caches(
             return Caches(
                 blocksByHash!!, blocksByHeight!!, txsByHash!!, receipts!!,
                 redisBlocksByHash, redisTxsByHash, redisReceiptCache, redisHeightByHashCache, cacheEnabled, chain,
+                reorgDepth, settledHeights ?: HeightCache(),
             )
         }
     }

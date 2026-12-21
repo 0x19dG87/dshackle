@@ -630,7 +630,9 @@ cache:
     heights: 512
     txs: 4000
     receipt-blocks: 6
-    receipt-min-depth: 6
+  reorg-depth:
+    default: 6
+    polygon: 64
 ----
 
 .Memory Cache Config
@@ -654,10 +656,11 @@ cache:
 | `6`
 | Receipts are kept for about this many blocks (200 receipts per block)
 
-| `receipt-min-depth`
-| `6`
-| A receipt is cached only when its block is at least this deep under the head when fetched. `0` caches receipts right away, which serves clients polling for fresh receipts, at the risk of a stale receipt after a reorg deeper than the blocks in memory
 |===
+
+`cache.reorg-depth` maps a chain name, or `default` for all others, to the number of blocks under the head a reorg can still replace.
+Blocks by number, transactions and receipts are cached only below that depth.
+The built-in defaults are listed in <<10-caching.adoc#reorg-depth,Reorg depth>>.
 
 `eth_blockNumber` is answered from the chain head, without an upstream call.
 
