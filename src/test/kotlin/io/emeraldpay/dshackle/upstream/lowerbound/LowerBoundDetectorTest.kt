@@ -134,6 +134,41 @@ class LowerBoundDetectorTest {
     }
 
     @Test
+    fun `no probing when manual bounds cover more types than the detector`() {
+        val detector = CountingLowerBoundDetector()
+        val manualBoundService = mock<ManualLowerBoundService> {
+            on { manualBoundTypes() } doReturn setOf(LowerBoundType.STATE, LowerBoundType.BLOCK, LowerBoundType.TX)
+            on { hasManualBound(LowerBoundType.STATE) } doReturn true
+            on { manualLowerBound(LowerBoundType.STATE) } doReturn LowerBoundData(50L, 1000, LowerBoundType.STATE)
+        }
+
+        StepVerifier.withVirtualTime { detector.detectLowerBound(manualBoundService) }
+            .expectSubscription()
+            .expectNoEvent(Duration.ofSeconds(15))
+            .assertNext { assertEquals(50L, it.lowerBound) }
+            .thenCancel()
+            .verify(Duration.ofSeconds(3))
+
+        assertEquals(0, detector.calls)
+    }
+
+    @Test
+    fun `no probing but pushed bounds still apply when probe is off`() {
+        val detector = CountingLowerBoundDetector()
+
+        StepVerifier.withVirtualTime { detector.detectLowerBound(NoopManualLowerBoundService(), probe = false) }
+            .expectSubscription()
+            .expectNoEvent(Duration.ofSeconds(15))
+            .then { detector.updateLowerBound(2000, LowerBoundType.STATE) }
+            .assertNext { assertEquals(2000L, it.lowerBound) }
+            .thenAwait(Duration.ofMinutes(5))
+            .thenCancel()
+            .verify(Duration.ofSeconds(3))
+
+        assertEquals(0, detector.calls)
+    }
+
+    @Test
     fun `detected 1 still resets the bound`() {
         val detector = SequenceLowerBoundDetector(listOf(1000L, 1L))
 
@@ -155,6 +190,19 @@ private class SequenceLowerBoundDetector(private val bounds: List<Long>) : Lower
 
     override fun internalDetectLowerBound(): Flux<LowerBoundData> =
         Flux.just(LowerBoundData(bounds[minOf(call++, bounds.size - 1)], 1000, LowerBoundType.STATE))
+
+    override fun types(): Set<LowerBoundType> = setOf(LowerBoundType.STATE)
+}
+
+private class CountingLowerBoundDetector : LowerBoundDetector(Chain.CORE__MAINNET) {
+    var calls = 0
+
+    override fun period(): Long = 1
+
+    override fun internalDetectLowerBound(): Flux<LowerBoundData> {
+        calls++
+        return Flux.just(LowerBoundData(1000L, 1000, LowerBoundType.STATE))
+    }
 
     override fun types(): Set<LowerBoundType> = setOf(LowerBoundType.STATE)
 }

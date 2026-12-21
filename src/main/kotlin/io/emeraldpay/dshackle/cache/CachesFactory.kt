@@ -132,8 +132,13 @@ open class CachesFactory(
     }
 
     private fun initCache(chain: Chain): Caches {
+        val memory = cacheConfig.memory
         val caches = Caches.newBuilder()
             .setChain(chain)
+            .setBlockByHash(BlocksMemCache(memory.blocks))
+            .setBlockByHeight(HeightCache(memory.heights))
+            .setTxByHash(TxMemCache(memory.txs))
+            .setReceipts(ReceiptMemCache(memory.receiptBlocks, memory.receiptMinDepth))
         val disableCacheNetworks = setOf(
             Chain.ZIRCUIT__MAINNET,
             Chain.ZIRCUIT__TESTNET,

@@ -3,7 +3,7 @@ package io.emeraldpay.dshackle.foundation
 import java.time.Duration
 
 class ChainOptions {
-    data class Options(
+    data class Options @JvmOverloads constructor(
         val disableUpstreamValidation: Boolean,
         val disableValidation: Boolean,
         val validationInterval: Int,
@@ -21,6 +21,14 @@ class ChainOptions {
         val valdateErigonBug: Boolean,
         val disableLogIndexValidation: Boolean = false,
         val disablePendingTxValidation: Boolean = false,
+        val disableFinalizationDetection: Boolean = false,
+        val disableSettingsDetection: Boolean = false,
+        val settingsValidationInterval: Int = 20,
+        val headPollInterval: Duration? = null,
+        // no own head, validation or detection: the upstream follows the chain head and only serves requests
+        val passive: Boolean = false,
+        // pause all upstreams with the same `provider` label when several of them are rate limited together
+        val groupCooldown: Boolean = false,
     )
 
     data class DefaultOptions(
@@ -45,7 +53,13 @@ class ChainOptions {
         var disableBoundValidation: Boolean? = null,
         var validateErigonBug: Boolean? = null,
         var disableLogIndexValidation: Boolean? = null,
-        var disablePendingTxValidation: Boolean? = null
+        var disablePendingTxValidation: Boolean? = null,
+        var disableFinalizationDetection: Boolean? = null,
+        var disableSettingsDetection: Boolean? = null,
+        var settingsValidationInterval: Int? = null,
+        var headPollInterval: Duration? = null,
+        var passive: Boolean? = null,
+        var groupCooldown: Boolean? = null,
     ) {
         companion object {
             @JvmStatic
@@ -79,6 +93,12 @@ class ChainOptions {
             copy.validateErigonBug = overwrites.validateErigonBug ?: this.validateErigonBug
             copy.disableLogIndexValidation = overwrites.disableLogIndexValidation ?: this.disableLogIndexValidation
             copy.disablePendingTxValidation = overwrites.disablePendingTxValidation ?: this.disablePendingTxValidation
+            copy.disableFinalizationDetection = overwrites.disableFinalizationDetection ?: this.disableFinalizationDetection
+            copy.disableSettingsDetection = overwrites.disableSettingsDetection ?: this.disableSettingsDetection
+            copy.settingsValidationInterval = overwrites.settingsValidationInterval ?: this.settingsValidationInterval
+            copy.headPollInterval = overwrites.headPollInterval ?: this.headPollInterval
+            copy.passive = overwrites.passive ?: this.passive
+            copy.groupCooldown = overwrites.groupCooldown ?: this.groupCooldown
             return copy
         }
 
@@ -101,6 +121,12 @@ class ChainOptions {
                 this.validateErigonBug ?: true,
                 this.disableLogIndexValidation ?: false,
                 this.disablePendingTxValidation ?: false,
+                this.disableFinalizationDetection ?: false,
+                this.disableSettingsDetection ?: false,
+                this.settingsValidationInterval ?: 20,
+                this.headPollInterval,
+                this.passive ?: false,
+                this.groupCooldown ?: false,
             )
     }
 }

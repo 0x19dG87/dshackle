@@ -21,9 +21,9 @@ abstract class LowerBoundService(
         upstream.getAdditionalSettings()?.manualLowerBounds ?: emptyMap(),
     )
 
-    fun detectLowerBounds(): Flux<LowerBoundData> {
+    fun detectLowerBounds(probe: Boolean = true): Flux<LowerBoundData> {
         return Flux.merge(
-            detectors.map { it.detectLowerBound(manualBoundsService) },
+            detectors.map { it.detectLowerBound(manualBoundsService, probe) },
         )
             .doOnNext {
                 log.info("Lower bound of type ${it.type} is ${it.lowerBound} for upstream ${upstream.getId()} of chain $chain")

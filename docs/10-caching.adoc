@@ -9,7 +9,55 @@ immediately evicted from the caches.
 
 === In-memory cache
 
-Dshackle keeps latest blocks in memory (by default 64 blocks)
+Dshackle keeps latest blocks, transactions and receipts in memory. The sizes are set under `cache.memory`.
+
+[source, yaml]
+----
+cache:
+  memory:
+    blocks: 64            # blocks without transaction details
+    heights: 512          # height to block hash mappings
+    txs: 4000             # transactions
+    receipt-blocks: 6     # receipts for about this many blocks (200 per block)
+    receipt-min-depth: 6  # cache a receipt only if its block is this deep under the head
+----
+
+The memory cache is filled with:
+
+* new head blocks,
+* blocks, transactions and receipts read for clients,
+* blocks returned by upstreams for `eth_getBlockByNumber` / `eth_getBlockByHash` without transaction details.
+
+Requests answered without an upstream call:
+
+[cols="2,3"]
+|===
+| Method | Answered from
+
+| `eth_blockNumber`
+| the chain head height (the highest head of the upstreams, as fresh as their head polling or WS subscription)
+
+| `eth_getBlockByNumber(n, false)`, `eth_getBlockByNumber("latest", false)`
+| the block cache, when the block is there and not above the head
+
+| `eth_getBlockByHash(h, false)`
+| the block cache, Redis
+
+| `eth_getTransactionByHash`
+| the transaction cache, Redis
+
+| `eth_getTransactionReceipt`
+| the receipt cache, Redis
+|===
+
+On a miss the request goes to an upstream. Requests that select upstreams by labels skip the head and block cache.
+Calls with transaction details (`true`), `eth_call` and `eth_getLogs` are not cached.
+
+Receipts are cached only for blocks at least `receipt-min-depth` blocks under the head, which protects against reorgs.
+Clients polling for the receipt of a fresh transaction miss the cache with the default of 6.
+With `receipt-min-depth: 0` such receipts are cached right away; a receipt replaced by a reorg deeper than the blocks kept in memory may then be served until it's evicted.
+
+The hit rate is reported by the `cache.requests` metric (`dshackle_cache_requests_total` in Prometheus) with tags `cache` (`blocks`, `height`, `tx`, `receipts`), `chain` and `result` (`hit` or `miss`).
 
 === Redis cache
 

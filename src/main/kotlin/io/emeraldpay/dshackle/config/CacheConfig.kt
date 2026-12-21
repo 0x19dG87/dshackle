@@ -18,6 +18,17 @@ package io.emeraldpay.dshackle.config
 class CacheConfig {
 
     var redis: Redis? = null
+    var memory: Memory = Memory()
+
+    class Memory(
+        var blocks: Int = 64,
+        var heights: Int = 512,
+        var txs: Int = 125 * 32,
+        // receipts are kept for this many blocks
+        var receiptBlocks: Int = 6,
+        // a receipt is cached only once its block is this deep under the head, 0 caches it right away
+        var receiptMinDepth: Int = 6,
+    )
 
     class Redis(
         var host: String = "127.0.0.1",

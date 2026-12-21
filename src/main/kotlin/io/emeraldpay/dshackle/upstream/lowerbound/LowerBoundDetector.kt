@@ -18,7 +18,8 @@ abstract class LowerBoundDetector(
     protected val lowerBounds = LowerBounds(chain)
     private val lowerBoundSink = Sinks.many().multicast().directBestEffort<LowerBoundData>()
 
-    fun detectLowerBound(manualBoundsService: ManualLowerBoundService): Flux<LowerBoundData> {
+    // probe = false: no RPC probing, only manual bounds and bounds pushed from failed calls
+    fun detectLowerBound(manualBoundsService: ManualLowerBoundService, probe: Boolean = true): Flux<LowerBoundData> {
         val notProcessing = AtomicBoolean(true)
 
         // a bound from a failed client call (live) only raises the bound, never to 1 or over a manual one
@@ -38,7 +39,7 @@ abstract class LowerBoundDetector(
         )
             .filter { notProcessing.get() }
             .flatMap {
-                if (types() == manualBoundsService.manualBoundTypes()) {
+                if (!probe || manualBoundsService.manualBoundTypes().containsAll(types())) {
                     Flux.fromIterable(types())
                         .mapNotNull { manualBoundsService.manualLowerBound(it) }
                 } else {

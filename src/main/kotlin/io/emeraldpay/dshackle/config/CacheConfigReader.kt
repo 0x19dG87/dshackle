@@ -42,7 +42,15 @@ class CacheConfigReader : YamlConfigReader<CacheConfig>() {
                     config.redis = redis
                 }
             }
-            if (config.redis == null) {
+            val memory = getMapping(node, "memory")
+            memory?.let { memNode ->
+                getValueAsInt(memNode, "blocks")?.let { config.memory.blocks = it }
+                getValueAsInt(memNode, "heights")?.let { config.memory.heights = it }
+                getValueAsInt(memNode, "txs")?.let { config.memory.txs = it }
+                getValueAsInt(memNode, "receipt-blocks")?.let { config.memory.receiptBlocks = it }
+                getValueAsInt(memNode, "receipt-min-depth")?.let { config.memory.receiptMinDepth = it }
+            }
+            if (config.redis == null && memory == null) {
                 return null
             }
             config

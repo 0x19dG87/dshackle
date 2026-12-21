@@ -26,6 +26,7 @@ import io.emeraldpay.dshackle.upstream.ChainException
 import io.emeraldpay.dshackle.upstream.ChainRequest
 import io.emeraldpay.dshackle.upstream.ChainResponse
 import io.emeraldpay.dshackle.upstream.Upstream
+import io.emeraldpay.dshackle.upstream.UpstreamGate
 import io.emeraldpay.dshackle.upstream.cache.BlockNotFoundCache
 import io.emeraldpay.dshackle.upstream.error.UpstreamErrorHandler
 import io.emeraldpay.dshackle.upstream.ethereum.rpc.RpcException
@@ -187,6 +188,7 @@ class QuorumRequestReader(
         val translatedKey = if (translatedMethod != key.method) key.copy(method = translatedMethod) else key
         return apiReader
             .read(translatedKey)
+            .contextWrite { it.put(UpstreamGate.ROUTED, true) }
             .flatMap { response ->
                 log.trace("Received response from upstream ${api.getId()} for method ${key.method}")
                 response.requireResult()
@@ -241,8 +243,11 @@ class QuorumRequestReader(
                     cleanErr.error.code,
                 )
                 quorum.record(cleanErr, null, api)
-                // Report failure to skip other upstreams from the same provider
-                apiControl.reportFailure(api.getId())
+                // Report failure to skip other upstreams from the same provider,
+                // but not for per-key limits: other keys of the provider are fine
+                if (cleanErr.error.code != UpstreamGate.CODE_GATE_CLOSED && UpstreamGate.classify(cleanErr.error) == null) {
+                    apiControl.reportFailure(api.getId())
+                }
                 // if it's failed after that, then we don't need more calls, stop api source
                 if (quorum.isFailed()) {
                     val msgQuorumFailed = "Quorum is failed, stop api source. Upstream ${api.getId()}, method ${key.method}"

@@ -21,9 +21,11 @@ import io.emeraldpay.dshackle.data.TxId
 import io.emeraldpay.dshackle.reader.ChainReader
 import io.emeraldpay.dshackle.upstream.ChainRequest
 import io.emeraldpay.dshackle.upstream.ChainResponse
+import io.emeraldpay.dshackle.upstream.Head
 import io.emeraldpay.dshackle.upstream.calls.CallMethods
 import io.emeraldpay.dshackle.upstream.ethereum.rpc.RpcException
 import io.emeraldpay.dshackle.upstream.ethereum.rpc.RpcResponseError
+import io.emeraldpay.dshackle.upstream.lowerbound.toHex
 import io.emeraldpay.dshackle.upstream.rpcclient.ListParams
 import reactor.core.publisher.Mono
 import reactor.kotlin.core.publisher.switchIfEmpty
@@ -35,9 +37,10 @@ import reactor.kotlin.core.publisher.switchIfEmpty
  *
  * @see EthereumCachingReader
  */
-class EthereumLocalReader(
+class EthereumLocalReader @JvmOverloads constructor(
     private val reader: EthereumCachingReader,
     private val methods: CallMethods,
+    private val head: Head? = null,
 ) : ChainReader {
 
     override fun read(key: ChainRequest): Mono<ChainResponse> {
@@ -48,11 +51,51 @@ class EthereumLocalReader(
         if (!methods.isCallable(key.method)) {
             return Mono.error(RpcException(RpcResponseError.CODE_METHOD_NOT_EXIST, "Unsupported method"))
         }
+        cacheOnlyRequests(key)?.let { return it }
         return commonRequests(key)?.switchIfEmpty {
             // we need to explicitly return null to prevent executeOnRemote
             // for example
             Mono.just(ChainResponse(nullValue, null, emptyList()))
         } ?: Mono.empty()
+    }
+
+    /**
+     * Requests answered from the chain head or the cache only: an empty result sends the request to an upstream.
+     * Not used when the client selects upstreams by labels.
+     */
+    fun cacheOnlyRequests(key: ChainRequest): Mono<ChainResponse>? {
+        val params = key.params
+        // every client call has a filter built from its method, only label selectors pin it to upstreams
+        if (head == null || params !is ListParams || key.selector != null) {
+            return null
+        }
+        return when (key.method) {
+            "eth_blockNumber" -> {
+                Mono.justOrEmpty(head.getCurrentHeight())
+                    .map { ChainResponse("\"${it.toHex()}\"".toByteArray(), null) }
+            }
+
+            "eth_getBlockByNumber" -> {
+                if (params.list.size != 2 || params.list[1].toString().toBoolean()) {
+                    return null
+                }
+                val headHeight = head.getCurrentHeight() ?: return null
+                val tag = params.list[0].toString()
+                val height = when {
+                    tag == "latest" -> headHeight
+                    tag.startsWith("0x") -> tag.substring(2).toLongOrNull(16) ?: return null
+                    else -> return null
+                }
+                if (height > headHeight) {
+                    return null
+                }
+                reader.cachedBlockByHeight(height)
+                    .filter { it.json != null && !it.full }
+                    .map { ChainResponse(it.json!!, null) }
+            }
+
+            else -> null
+        }
     }
 
     /**

@@ -625,7 +625,41 @@ cache:
     port: 6379
     db: 0
     password: I1y0dGKy01by
+  memory:
+    blocks: 64
+    heights: 512
+    txs: 4000
+    receipt-blocks: 6
+    receipt-min-depth: 6
 ----
+
+.Memory Cache Config
+[cols="2a,2,5"]
+|===
+| Option | Default Value | Description
+
+| `blocks`
+| `64`
+| Blocks kept in memory (without transaction details). Serves `eth_getBlockByHash` and `eth_getBlockByNumber` with `false`
+
+| `heights`
+| `512`
+| Height to block hash mappings kept in memory
+
+| `txs`
+| `4000`
+| Transactions kept in memory
+
+| `receipt-blocks`
+| `6`
+| Receipts are kept for about this many blocks (200 receipts per block)
+
+| `receipt-min-depth`
+| `6`
+| A receipt is cached only when its block is at least this deep under the head when fetched. `0` caches receipts right away, which serves clients polling for fresh receipts, at the risk of a stale receipt after a reorg deeper than the blocks in memory
+|===
+
+`eth_blockNumber` is answered from the chain head, without an upstream call.
 
 .Redis Config
 [cols="2a,2,5"]
@@ -881,7 +915,7 @@ Prevents routing requests for historical data to nodes that don't have it.
 | `validate-chain`
 | boolean
 | `true`
-| Disables validation of the chain settings of the upstream. Prevent of creating an upstream with incorrect chain if it relates to a node with another chain.
+| Not used: the chain id check is part of the settings validation, see `disable-upstream-validation`.
 
 | `validation-interval`
 | number
@@ -934,6 +968,51 @@ Check conditions can contain multiple values presented as a list of pair operato
 | Suitable for Bitcoin upstream.
 Tells if the Upstream can be used to call balance methods, which requires that the node has the indexing as turned on.
 
+| `disable-upstream-validation`
+| boolean
+| `false`
+| Turns off the upstream settings validation (chain id, call limit, gas price, log index, Erigon bug), which otherwise runs every `settings-validation-interval` seconds.
+
+| `settings-validation-interval`
+| number
+| `20`
+| Period in seconds of the upstream settings validation.
+
+| `disable-bound-validation`
+| boolean
+| `false`
+| Turns off probing for the lower bounds of data. Bounds from `manual-lower-bounds` and bounds learned from failed calls still apply.
+
+| `disable-finalization-detection`
+| boolean
+| `false`
+| Turns off polling for `safe` and `finalized` blocks (2 calls every 15 seconds).
+
+| `disable-settings-detection`
+| boolean
+| `false`
+| Turns off detection of node labels and client version (about 6 calls every `validation-interval` × 5 seconds).
+
+| `head-poll-interval`
+| duration
+| chain `expected-block-time`, at least `1s`
+| Head polling interval of an RPC-only upstream. Keep it below the chain's `lagging` lag × block time, or the upstream shows as lagging.
+
+| `passive`
+| boolean
+| `false`
+| The upstream sends no requests of its own: no head polling, validation or detection.
+It follows the chain head built by the other upstreams, so at least one non-passive upstream per chain is required.
+Its health comes only from its answers to routed requests (see xref:04-upstream-config.adoc#rate-limiting-and-cooldown[cooldown]).
+Methods come from config only; lower bounds from `manual-lower-bounds` or from failed calls.
+Meant for hosted providers with request quotas.
+
+| `group-cooldown`
+| boolean
+| `false`
+| Pause all upstreams with the same `provider` label when 3 of them are rate limited within 10 seconds.
+For providers that limit keys together, by IP or account.
+
 |===
 
 ==== Ethereum Connection Options
@@ -963,9 +1042,17 @@ rpc:
 | `rpc.rate-limit`
 a| Maximum number of requests per second to send to this upstream, regardless of its sync state.
 When the limit is reached, the upstream is skipped in favour of the next available upstream rather than queuing or returning an error.
+The limit also covers Dshackle's own calls (head polling, validation, detection): when it's reached, such a call is not sent.
 Useful for public endpoints that enforce hard rate limits (e.g. 30 req/s). +
 Optional. Default is unlimited (`null`). Values ≤ 0 are treated as unlimited. +
 Example: `rate-limit: 200`
+
+| `rpc.daily-limit`
+a| Maximum number of requests per UTC day to send to this upstream, for providers with a daily quota.
+Dshackle's own calls stop at 80% of it, the rest is kept for client requests. When the limit is reached the upstream is skipped.
+The counter is kept in memory and starts over when Dshackle restarts. +
+Optional. Default is unlimited. +
+Example: `daily-limit: 10000`
 
 | `rpc.sync-rate-limit`
 a| Maximum requests per second when the upstream status is *SYNCING* (node is far behind the chain head).

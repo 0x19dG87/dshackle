@@ -26,6 +26,7 @@ import io.emeraldpay.dshackle.upstream.DistanceExtractor
 import io.emeraldpay.dshackle.upstream.DynamicMergedHead
 import io.emeraldpay.dshackle.upstream.EgressSubscription
 import io.emeraldpay.dshackle.upstream.EmptyHead
+import io.emeraldpay.dshackle.upstream.FollowHead
 import io.emeraldpay.dshackle.upstream.Head
 import io.emeraldpay.dshackle.upstream.HeadLagObserver
 import io.emeraldpay.dshackle.upstream.Lifecycle
@@ -91,6 +92,11 @@ open class GenericMultistream(
 
     override fun addHead(upstream: Upstream) {
         val newHead = upstream.getHead()
+        if (newHead is FollowHead) {
+            // a passive upstream mirrors the chain head and must not feed it
+            newHead.follow(head)
+            return
+        }
         if (newHead is Lifecycle && !newHead.isRunning()) {
             newHead.start()
         }

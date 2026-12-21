@@ -64,6 +64,24 @@ class ChainOptionsReader : YamlConfigReader<ChainOptions.PartialOptions>() {
         getValueAsBool(values, "disable-pending-tx-validation")?.let {
             options.disablePendingTxValidation = it
         }
+        getValueAsBool(values, "disable-finalization-detection")?.let {
+            options.disableFinalizationDetection = it
+        }
+        getValueAsBool(values, "disable-settings-detection")?.let {
+            options.disableSettingsDetection = it
+        }
+        getValueAsInt(values, "settings-validation-interval")?.let {
+            options.settingsValidationInterval = it
+        }
+        getValueAsDuration(values, "head-poll-interval")?.let {
+            options.headPollInterval = it
+        }
+        getValueAsBool(values, "passive")?.let {
+            options.passive = it
+        }
+        getValueAsBool(values, "group-cooldown")?.let {
+            options.groupCooldown = it
+        }
         return options
     }
 }

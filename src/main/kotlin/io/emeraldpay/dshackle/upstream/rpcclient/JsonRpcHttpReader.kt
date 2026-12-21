@@ -64,6 +64,9 @@ class JsonRpcHttpReader @JvmOverloads constructor(
         return if (!request.isStreamed) {
             response.response { header, bytes ->
                 val statusCode = header.status().code()
+                if (statusCode != 200) {
+                    httpStatusListener?.invoke(statusCode, header.responseHeaders().get("Retry-After"))
+                }
 
                 bytes.aggregate().asByteArray()
                     .publishOn(httpScheduler)
@@ -73,6 +76,9 @@ class JsonRpcHttpReader @JvmOverloads constructor(
             }.single()
         } else {
             response.responseConnection { t, u ->
+                if (t.status().code() != 200) {
+                    httpStatusListener?.invoke(t.status().code(), t.responseHeaders().get("Retry-After"))
+                }
                 streamParser.streamParse(
                     t.status().code(),
                     u.inbound()

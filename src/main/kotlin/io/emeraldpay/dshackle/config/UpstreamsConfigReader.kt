@@ -194,9 +194,10 @@ class UpstreamsConfigReader(
             val rateLimit = getValueAsInt(node, "rate-limit")
             val syncRateLimit = getValueAsInt(node, "sync-rate-limit")
             val laggingRateLimit = getValueAsInt(node, "lagging-rate-limit")
+            val dailyLimit = getValueAsLong(node, "daily-limit")
 
             getValueAsString(node, "url")?.let { url ->
-                val http = UpstreamsConfig.HttpEndpoint(URI(url), maxConnections, queueSize, rateLimit, syncRateLimit, laggingRateLimit)
+                val http = UpstreamsConfig.HttpEndpoint(URI(url), maxConnections, queueSize, rateLimit, syncRateLimit, laggingRateLimit, dailyLimit)
                 http.basicAuth = authConfigReader.readClientBasicAuth(node)
                 http.bearerAuth = readBearerAuth(node, http.basicAuth, url)
                 http.tls = authConfigReader.readClientTls(node)

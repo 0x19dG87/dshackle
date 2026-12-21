@@ -23,6 +23,7 @@ class BroadcastReaderSpec extends Specification {
         def up = Mock(Upstream) {
             1 * isAvailable() >> true
             _ * getId() >> "id"
+            _ * getLabels() >> []
             _ * getMethods() >> new DirectCallMethods(["eth_sendRawTransaction"])
             1 * getIngressReader() >> Mock(Reader) {
                 1 * read(new ChainRequest("eth_sendRawTransaction", new ListParams(["0x1"]))) >>
@@ -32,6 +33,7 @@ class BroadcastReaderSpec extends Specification {
         def up1 = Mock(Upstream) {
             1 * isAvailable() >> true
             _ * getId() >> "id"
+            _ * getLabels() >> []
             _ * getMethods() >> new DirectCallMethods(["eth_sendRawTransaction"])
             1 * getIngressReader() >> Mock(Reader) {
                 1 * read(new ChainRequest("eth_sendRawTransaction", new ListParams(["0x1"]))) >>
@@ -41,6 +43,7 @@ class BroadcastReaderSpec extends Specification {
         def up2 = Mock(Upstream) {
             1 * isAvailable() >> true
             _ * getId() >> "id"
+            _ * getLabels() >> []
             _ * getMethods() >> new DirectCallMethods(["eth_sendRawTransaction"])
             1 * getIngressReader() >> Mock(Reader) {
                 1 * read(new ChainRequest("eth_sendRawTransaction", new ListParams(["0x1"]))) >>
@@ -65,6 +68,7 @@ class BroadcastReaderSpec extends Specification {
         def up = Mock(Upstream) {
             1 * isAvailable() >> true
             _ * getId() >> "id"
+            _ * getLabels() >> []
             _ * getMethods() >> new DirectCallMethods(["eth_sendRawTransaction"])
             1 * getIngressReader() >> Mock(Reader) {
                 1 * read(new ChainRequest("eth_sendRawTransaction", new ListParams(["0x1"]))) >>
@@ -74,6 +78,7 @@ class BroadcastReaderSpec extends Specification {
         def up1 = Mock(Upstream) {
             1 * isAvailable() >> true
             _ * getId() >> "id"
+            _ * getLabels() >> []
             _ * getMethods() >> new DirectCallMethods(["eth_sendRawTransaction"])
             1 * getIngressReader() >> Mock(Reader) {
                 1 * read(new ChainRequest("eth_sendRawTransaction", new ListParams(["0x1"]))) >>
@@ -83,6 +88,7 @@ class BroadcastReaderSpec extends Specification {
         def up2 = Mock(Upstream) {
             1 * isAvailable() >> true
             _ * getId() >> "id"
+            _ * getLabels() >> []
             _ * getMethods() >> new DirectCallMethods(["eth_sendRawTransaction"])
             1 * getIngressReader() >> Mock(Reader) {
                 1 * read(new ChainRequest("eth_sendRawTransaction", new ListParams(["0x1"]))) >>
@@ -106,6 +112,7 @@ class BroadcastReaderSpec extends Specification {
         def up = Mock(Upstream) {
             1 * isAvailable() >> true
             _ * getId() >> "id"
+            _ * getLabels() >> []
             _ * getMethods() >> new DirectCallMethods(["eth_sendRawTransaction"])
             1 * getIngressReader() >> Mock(Reader) {
                 1 * read(new ChainRequest("eth_sendRawTransaction", new ListParams(["0x1"]))) >>
@@ -139,6 +146,7 @@ class BroadcastReaderSpec extends Specification {
         def up = Mock(Upstream) {
             1 * isAvailable() >> true
             _ * getId() >> "id"
+            _ * getLabels() >> []
             _ * getMethods() >> new DirectCallMethods(["eth_sendRawTransaction"])
             1 * getIngressReader() >> Mock(Reader) {
                 1 * read(new ChainRequest("eth_sendRawTransaction", new ListParams(["0x1"]))) >>
@@ -148,6 +156,7 @@ class BroadcastReaderSpec extends Specification {
         def up1 = Mock(Upstream) {
             1 * isAvailable() >> true
             _ * getId() >> "id"
+            _ * getLabels() >> []
             _ * getMethods() >> new DirectCallMethods(["eth_sendRawTransaction"])
             1 * getIngressReader() >> Mock(Reader) {
                 1 * read(new ChainRequest("eth_sendRawTransaction", new ListParams(["0x1"]))) >>
@@ -157,6 +166,7 @@ class BroadcastReaderSpec extends Specification {
         def up2 = Mock(Upstream) {
             1 * isAvailable() >> true
             _ * getId() >> "id"
+            _ * getLabels() >> []
             _ * getMethods() >> new DirectCallMethods(["eth_sendRawTransaction"])
             1 * getIngressReader() >> Mock(Reader) {
                 1 * read(new ChainRequest("eth_sendRawTransaction", new ListParams(["0x1"]))) >>

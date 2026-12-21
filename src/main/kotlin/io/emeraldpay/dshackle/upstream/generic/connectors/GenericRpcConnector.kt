@@ -6,6 +6,8 @@ import io.emeraldpay.dshackle.cache.CachesEnabled
 import io.emeraldpay.dshackle.reader.ChainReader
 import io.emeraldpay.dshackle.upstream.BlockValidator
 import io.emeraldpay.dshackle.upstream.DefaultUpstream
+import io.emeraldpay.dshackle.upstream.FollowHead
+import io.emeraldpay.dshackle.upstream.GatedReader
 import io.emeraldpay.dshackle.upstream.Head
 import io.emeraldpay.dshackle.upstream.HttpReader
 import io.emeraldpay.dshackle.upstream.IngressSubscription
@@ -63,6 +65,11 @@ class GenericRpcConnector(
     private val liveness: HeadLivenessValidator
     private val jsonRpcWsClient: JsonRpcWsClient?
     private val pendingTxValidator: PendingTransactionValidator
+    private val ingressReader: ChainReader = upstream.getGate()
+        ?.let { gate ->
+            directReader.httpStatusListener = gate::onHttpStatus
+            GatedReader(directReader, gate)
+        } ?: directReader
 
     companion object {
         private val log = LoggerFactory.getLogger(GenericRpcConnector::class.java)
@@ -78,27 +85,59 @@ class GenericRpcConnector(
         jsonRpcWsClient = pool?.let { JsonRpcWsClient(pool) }
         ingressSubscription = wsSubs?.let { chainSpecific.makeIngressSubscription(chain, it) }
 
-        head = when (connectorType) {
-            RPC_ONLY -> {
-                log.warn("Setting up connector for $id upstream with RPC-only access, less effective than WS+RPC")
-                GenericRpcHead(
-                    getIngressReader(),
-                    forkChoice,
-                    id,
-                    blockValidator,
-                    upstream,
-                    headScheduler,
-                    chainSpecific,
-                    expectedBlockTime.coerceAtLeast(Duration.ofSeconds(1)),
-                )
-            }
+        val options = upstream.getOptions()
+        head = if (options.passive) {
+            FollowHead()
+        } else {
+            when (connectorType) {
+                RPC_ONLY -> {
+                    log.warn("Setting up connector for $id upstream with RPC-only access, less effective than WS+RPC")
+                    GenericRpcHead(
+                        getIngressReader(),
+                        forkChoice,
+                        id,
+                        blockValidator,
+                        upstream,
+                        headScheduler,
+                        chainSpecific,
+                        options.headPollInterval ?: expectedBlockTime.coerceAtLeast(Duration.ofSeconds(1)),
+                    )
+                }
 
-            WS_ONLY -> {
-                throw IllegalStateException("WS-only mode is not supported in RPC connector")
-            }
+                WS_ONLY -> {
+                    throw IllegalStateException("WS-only mode is not supported in RPC connector")
+                }
 
-            RPC_REQUESTS_WITH_MIXED_HEAD -> {
-                val wsHead =
+                RPC_REQUESTS_WITH_MIXED_HEAD -> {
+                    val wsHead =
+                        GenericWsHead(
+                            AlwaysForkChoice(),
+                            blockValidator,
+                            getIngressReader(),
+                            wsSubs!!,
+                            wsConnectionResubscribeScheduler,
+                            headScheduler,
+                            upstream,
+                            chainSpecific,
+                            jsonRpcWsClient!!,
+                            expectedBlockTime,
+                        )
+                    // receive all new blocks through WebSockets, but also periodically verify with RPC in case if WS failed
+                    val rpcHead =
+                        GenericRpcHead(
+                            getIngressReader(),
+                            AlwaysForkChoice(),
+                            id,
+                            blockValidator,
+                            upstream,
+                            headScheduler,
+                            chainSpecific,
+                            Duration.ofSeconds(30),
+                        )
+                    MergedHead(listOf(rpcHead, wsHead), forkChoice, headScheduler, "Merged for $id")
+                }
+
+                RPC_REQUESTS_WITH_WS_HEAD -> {
                     GenericWsHead(
                         AlwaysForkChoice(),
                         blockValidator,
@@ -111,37 +150,10 @@ class GenericRpcConnector(
                         jsonRpcWsClient!!,
                         expectedBlockTime,
                     )
-                // receive all new blocks through WebSockets, but also periodically verify with RPC in case if WS failed
-                val rpcHead =
-                    GenericRpcHead(
-                        getIngressReader(),
-                        AlwaysForkChoice(),
-                        id,
-                        blockValidator,
-                        upstream,
-                        headScheduler,
-                        chainSpecific,
-                        Duration.ofSeconds(30),
-                    )
-                MergedHead(listOf(rpcHead, wsHead), forkChoice, headScheduler, "Merged for $id")
-            }
-
-            RPC_REQUESTS_WITH_WS_HEAD -> {
-                GenericWsHead(
-                    AlwaysForkChoice(),
-                    blockValidator,
-                    getIngressReader(),
-                    wsSubs!!,
-                    wsConnectionResubscribeScheduler,
-                    headScheduler,
-                    upstream,
-                    chainSpecific,
-                    jsonRpcWsClient!!,
-                    expectedBlockTime,
-                )
+                }
             }
         }
-        pendingTxValidator = if (chain == Chain.BASE__MAINNET) {
+        pendingTxValidator = if (chain == Chain.BASE__MAINNET && !options.passive) {
             PendingTransactionValidatorImpl(
                 upstream.getId(),
                 getIngressReader(),
@@ -152,7 +164,9 @@ class GenericRpcConnector(
             NoopPendingTransactionValidator()
         }
 
-        liveness = if (connectorType != RPC_ONLY && isSpecialChain(chain)) {
+        liveness = if (options.passive) {
+            NoHeadLivenessValidator()
+        } else if (connectorType != RPC_ONLY && isSpecialChain(chain)) {
             AlwaysHeadLivenessValidator()
         } else {
             when (connectorType) {
@@ -194,7 +208,7 @@ class GenericRpcConnector(
     }
 
     override fun getIngressReader(): ChainReader {
-        return directReader
+        return ingressReader
     }
 
     override fun getIngressSubscription(): IngressSubscription {

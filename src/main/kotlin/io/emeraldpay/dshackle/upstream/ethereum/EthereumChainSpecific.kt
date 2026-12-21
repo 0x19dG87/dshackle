@@ -64,7 +64,7 @@ object EthereumChainSpecific : AbstractPollChainSpecific() {
         methods: CallMethods,
         head: Head,
     ): Mono<ChainReader> {
-        return Mono.just(EthereumLocalReader(cachingReader as EthereumCachingReader, methods))
+        return Mono.just(EthereumLocalReader(cachingReader as EthereumCachingReader, methods, head))
     }
 
     override fun subscriptionBuilder(headScheduler: Scheduler): (Multistream) -> EgressSubscription {

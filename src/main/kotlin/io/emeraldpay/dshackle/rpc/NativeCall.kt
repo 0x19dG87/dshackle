@@ -25,7 +25,9 @@ import io.emeraldpay.dshackle.Chain
 import io.emeraldpay.dshackle.Global
 import io.emeraldpay.dshackle.Global.Companion.nullValue
 import io.emeraldpay.dshackle.SilentException
+import io.emeraldpay.dshackle.cache.Caches
 import io.emeraldpay.dshackle.config.MainConfig
+import io.emeraldpay.dshackle.data.BlockContainer
 import io.emeraldpay.dshackle.quorum.CallQuorum
 import io.emeraldpay.dshackle.quorum.NotLaggingQuorum
 import io.emeraldpay.dshackle.reader.RequestReader
@@ -459,6 +461,7 @@ open class NativeCall(
 
         return reader
             .read(ctx.payload.toChainRequest(ctx.nonce, ctx.forwardedSelector, streamRequest))
+            .doOnNext { cacheBlock(ctx, it) }
             .map {
                 val resolvedUpstreamData = it.resolvedUpstreamData.ifEmpty {
                     ctx.upstream.getUpstreamSettingsData()?.run { listOf(this) } ?: emptyList()
@@ -490,6 +493,32 @@ open class NativeCall(
                     }
                 },
             )
+    }
+
+    // a block by number/hash without tx details is kept as received, so the cache can answer the next request for it
+    private fun cacheBlock(ctx: ValidCallContext<ParsedCallDetails>, result: RequestReader.Result) {
+        val method = ctx.payload.method
+        if (method != "eth_getBlockByNumber" && method != "eth_getBlockByHash") {
+            return
+        }
+        val params = ctx.payload.params as? ListParams ?: return
+        if (result.stream != null || params.list.size != 2 || params.list[1].toString().toBoolean() ||
+            !params.list[0].toString().startsWith("0x")
+        ) {
+            return
+        }
+        try {
+            val value = result.value
+            if (value.isEmpty() || value.contentEquals(nullValue)) {
+                return
+            }
+            val block = BlockContainer.fromEthereumJson(value, result.resolvedUpstreamData.firstOrNull()?.id ?: "")
+            if (!block.full) {
+                ctx.upstream.caches.cache(Caches.Tag.REQUESTED, block)
+            }
+        } catch (e: Exception) {
+            log.debug("Block of {} not cached: {}", method, e.message)
+        }
     }
 
     private fun callResult(

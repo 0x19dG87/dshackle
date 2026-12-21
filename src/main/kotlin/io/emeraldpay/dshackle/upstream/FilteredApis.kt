@@ -198,6 +198,12 @@ class FilteredApis(
             .filter { up ->
                 val upstreamId = up.getId()
 
+                // Skip upstreams paused after a rate-limit or auth error, or out of their daily budget
+                if (up.getGate()?.isOpen() == false) {
+                    this.request(1)
+                    return@filter false
+                }
+
                 // Skip rate-limited upstreams.
                 // Once an upstream is found rate-limited within this subscription, record it and skip
                 // it silently on subsequent retry rounds to avoid log spam and redundant tryAcquire calls.

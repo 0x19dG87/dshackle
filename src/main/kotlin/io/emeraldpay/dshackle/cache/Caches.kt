@@ -66,6 +66,9 @@ open class Caches(
     private var blocksByHash: Reader<BlockId, BlockContainer>
 
     @Volatile
+    private var unmeteredBlocksByHash: Reader<BlockId, BlockContainer>
+
+    @Volatile
     private var txsByHash: Reader<TxId, TxContainer>
 
     @Volatile
@@ -82,6 +85,7 @@ open class Caches(
         } else {
             CompoundReader(memBlocksByHash, initRedisBlocks)
         }
+        unmeteredBlocksByHash = baseBlocksByHash
         blocksByHash = MetricsTrackingReader(baseBlocksByHash, "blocks", chainCode)
 
         val initRedisTx = redisTxsByHash
@@ -154,7 +158,8 @@ open class Caches(
         }
 
         // rebuild compound readers so read operations also use Redis
-        blocksByHash = MetricsTrackingReader(CompoundReader(memBlocksByHash, newRedisBlocks), "blocks", chainCode)
+        unmeteredBlocksByHash = CompoundReader(memBlocksByHash, newRedisBlocks)
+        blocksByHash = MetricsTrackingReader(unmeteredBlocksByHash, "blocks", chainCode)
         txsByHash = MetricsTrackingReader(CompoundReader(memTxsByHash, newRedisTx), "tx", chainCode)
         receiptByHash = MetricsTrackingReader(CompoundReader(memReceipts, newRedisReceipts), "receipts", chainCode)
 
@@ -182,9 +187,11 @@ open class Caches(
             return
         }
         memTxsByHash.add(tx)
+        val redisTx = redisTxsByHash ?: return
         // TODO move subscription to the caller
-        getBlocksByHash().read(tx.blockId).flatMap { block ->
-            redisTxsByHash?.add(tx, block) ?: Mono.empty()
+        // not the metered reader: this lookup isn't a client request
+        unmeteredBlocksByHash.read(tx.blockId).flatMap { block ->
+            redisTx.add(tx, block)
         }.subscribe()
     }
 

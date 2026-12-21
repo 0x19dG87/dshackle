@@ -113,7 +113,8 @@ If you need more gradual control over the order of which upstream is used and wh
 
 Where `primary` and `secondary` are considered here a _standard_ upstreams, and `fallback` is used on failure of standard upstreams.
 I.e. the Dshackle always starts with making requests to standard upstreams.
-If all of them failed, if responses are inconsistent (ex. for `eth_getTransactionCount`), or when it needs to broadcast to a wider network (`sendrawtransaction`), then upstreams with role `fallback` cames to use.
+If all of them failed, or if responses are inconsistent (ex. for `eth_getTransactionCount`), then upstreams with role `fallback` cames to use.
+A transaction broadcast (`eth_sendRawTransaction`) reaches `fallback` upstreams only if none of the standard ones accepted it, see <<transaction-broadcast>>.
 
 The internal request order is (goes to next only if all upstreams on current step a not available or failed):
 
@@ -144,6 +145,78 @@ provider such as Infura, but disabling it is not recommended for a normal node)
 | `timeout` | 60 | timeout in seconds after which request to the upstream will be discarded (and may be retried on an another upstream)
 | `balance` | `true` for ethereum, `false` for bitcoin | specify if this node should be used to fetch balance for an address
 |===
+
+All options are listed in xref:reference-configuration.adoc[the configuration reference].
+
+[#background-requests]
+==== Dshackle's own requests to an upstream
+
+Besides client requests, Dshackle sends its own requests to each upstream.
+For a hosted provider with a request quota they can use more of it than the clients do.
+
+[cols="2,2,3"]
+|===
+| Requests | How often | How to turn off or reduce
+
+| Head polling (`eth_getBlockByNumber("latest")`), RPC-only upstream
+| chain `expected-block-time`, at least 1s
+| `head-poll-interval`, or a `ws` connection (then every 30s), or `passive`
+
+| Status validation (`eth_syncing`, `net_peerCount`)
+| `validation-interval` (30s)
+| `validate-syncing: false`, `validate-peers: false`, `disable-validation`
+
+| Settings validation (`eth_chainId`, `net_version`, `eth_gasPrice`, call limit `eth_call`, log index, Erigon check)
+| `settings-validation-interval` (20s)
+| `disable-upstream-validation`
+
+| Finalization (`safe` and `finalized` blocks)
+| 15s
+| `disable-finalization-detection`
+
+| Labels and client version detection
+| `validation-interval` × 5
+| `disable-settings-detection`
+
+| Lower bound detection (binary search per data type)
+| every 3 minutes
+| `disable-bound-validation`, or `manual-lower-bounds` for all types of a detector
+
+| Supported methods detection
+| at start
+| `passive`
+|===
+
+With `passive: true` the upstream sends none of these: it follows the chain head of the other upstreams and only serves client requests.
+At least one non-passive upstream per chain is needed for the chain head.
+
+.Example: hosted provider keys with a daily quota
+[source,yaml]
+----
+upstreams:
+  - id: own-node
+    chain: bsc
+    connection:
+      generic:
+        rpc:
+          url: "http://localhost:8545"
+        ws:
+          url: "ws://localhost:8546"
+  - id: provider-key-1
+    chain: bsc
+    role: fallback
+    labels:
+      provider: provider-a
+    options:
+      passive: true
+      group-cooldown: false   # true if the provider limits all keys together, e.g. by IP
+    connection:
+      generic:
+        rpc:
+          url: "https://provider-a.example/KEY1"
+          rate-limit: 7
+          daily-limit: 10000
+----
 
 === Connection type
 
@@ -178,6 +251,7 @@ You can specify this modes through `connector-mode` parameter in connection conf
 
 Dshackle supports three independent, optional rate-limit fields on the `rpc` block.
 All three use a sliding 1-second token-bucket window and skip the upstream (routing to the next available one) when the budget is exhausted.
+`rate-limit` also covers Dshackle's own calls to the upstream, see <<rate-limiting-and-cooldown>>; a daily cap is set with `daily-limit`.
 
 [cols="1,3"]
 |===
@@ -212,6 +286,48 @@ upstreams:
 * All fields are optional. Omitting a field (or setting it to `0` / negative) means unlimited for that state.
 * If _all_ upstreams in a chain are simultaneously rate-limited, the caller receives the normal "no upstream available" response.
 * `sync-rate-limit` and `lagging-rate-limit` are mutually exclusive at runtime — only the one matching the current upstream status is evaluated.
+
+[#rate-limiting-and-cooldown]
+==== Internal calls, daily limit and cooldown
+
+Every call to an upstream passes the same gate, both client requests and Dshackle's own calls (head polling, validation, detection).
+
+* `rate-limit` applies to the internal calls too: when the 1-second budget is used, an internal call is skipped instead of sent.
+* `daily-limit` (on the `rpc` block) caps the calls per UTC day. Internal calls stop at 80% of it, the rest is kept for client requests.
+* After a rate-limit answer (HTTP 429 or 402, or an error such as "rate limit", "too many requests", "quota") the upstream is paused:
+for the `Retry-After` time when the upstream sends it, else 5 seconds, doubled after each failure up to 10 minutes.
+* After an auth error (HTTP 401 or 403, "unauthorized", "invalid api key") the upstream is paused for 10 minutes, doubled up to 1 hour.
+* No call is sent to a paused upstream. When the pause ends, a single real call goes through as a trial: success ends the pause, another limit error starts a longer one.
+* Pauses are per upstream. Other upstreams with the same `provider` label stay in use, so several keys of one provider are paused one by one.
+* For a provider that limits all keys together (by IP or account), set `group-cooldown: true` in the options of its upstreams.
+When 3 of its keys (or all of them, if there are fewer) are rate limited within 10 seconds, every upstream with that `provider` label is paused:
+for the `Retry-After` time, else 5 seconds, doubled after each repeat up to 10 minutes. The first successful call after the pause ends it.
+Auth errors never pause the group, they belong to one key.
+
+[#transaction-broadcast]
+==== Transaction broadcast
+
+`eth_sendRawTransaction` (and other broadcast methods) goes to several upstreams in parallel, so the transaction propagates fast:
+
+* Primary and secondary upstreams get it. Fallback upstreams get it only if none of the others accepted it.
+* Of the upstreams with the same `provider` label, only one gets it: a random one that isn't paused. Keys of one provider reach the same nodes.
+* The client gets the answer of the first upstream that accepted the transaction. The other calls finish in background.
+
+[source,yaml]
+----
+upstreams:
+  - id: hosted-1
+    chain: bsc
+    role: fallback
+    options:
+      passive: true            # no own head, validation or detection
+    connection:
+      generic:
+        rpc:
+          url: "https://provider.example/KEY1"
+          rate-limit: 7
+          daily-limit: 10000
+----
 
 === Custom Headers
 
@@ -509,6 +625,12 @@ upstreams:
 
 NOTE: When no manual bound is set, Dshackle auto-detects the lower bound by binary-searching the node's available history.
 The manual bound takes effect immediately at startup, before auto-detection runs, which prevents routing errors during the initial period.
+
+Auto-detection runs per detector, and each detector covers one or two types: `state` with `trace`, `receipts` with `logs`, and `block`, `tx`, `proof` alone.
+A detector makes no requests when all of its types have a manual bound.
+
+When a client call fails because the data is missing, Dshackle raises the bound of that upstream (never lowers it), except for types with a manual bound.
+This also works with `disable-bound-validation: true`, which only turns off the probing.
 
 === Chains specific configuration
 We can use chain settings to specify chain specific behavior, for example rules for dshackle to work with upstream statuses

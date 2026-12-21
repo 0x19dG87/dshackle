@@ -136,6 +136,7 @@ data class UpstreamsConfig(
         val rateLimit: Int? = null,
         val syncRateLimit: Int? = null,
         val laggingRateLimit: Int? = null,
+        val dailyLimit: Long? = null,
     ) {
         constructor(url: URI) : this(url, DEFAULT_MAX_CONNECTIONS, DEFAULT_QUEUE_SIZE)
 

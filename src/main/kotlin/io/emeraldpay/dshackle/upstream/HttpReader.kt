@@ -36,6 +36,9 @@ abstract class HttpReader(
 
     protected val httpClient: HttpClient
 
+    // receives non-200 statuses with the Retry-After header, the parsed body loses both
+    var httpStatusListener: ((Int, String?) -> Unit)? = null
+
     init {
         val connectionProvider = ConnectionProvider.builder("dshackleConnectionPool")
             .maxConnections(maxConnections)

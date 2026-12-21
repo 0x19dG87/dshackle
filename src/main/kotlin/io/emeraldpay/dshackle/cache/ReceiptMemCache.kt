@@ -27,9 +27,11 @@ import reactor.core.publisher.Mono
 /**
  * Keeps receipts for recent blocks in memory
  */
-open class ReceiptMemCache(
+open class ReceiptMemCache @JvmOverloads constructor(
     // how many blocks to keeps in memory
     val blocks: Int = 6,
+    // how deep under the head a receipt's block must be to cache it
+    private val minDepth: Int = blocks,
 ) : Reader<TxId, ByteArray> {
 
     companion object {
@@ -58,6 +60,6 @@ open class ReceiptMemCache(
     }
 
     open fun acceptsRecentBlocks(heightDelta: Long): Boolean {
-        return blocks <= heightDelta && heightDelta >= 0
+        return minDepth <= heightDelta && heightDelta >= 0
     }
 }

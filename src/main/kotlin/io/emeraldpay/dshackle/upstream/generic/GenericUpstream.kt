@@ -14,9 +14,11 @@ import io.emeraldpay.dshackle.upstream.Capability
 import io.emeraldpay.dshackle.upstream.DefaultUpstream
 import io.emeraldpay.dshackle.upstream.Head
 import io.emeraldpay.dshackle.upstream.IngressSubscription
+import io.emeraldpay.dshackle.upstream.ProviderCooldown
 import io.emeraldpay.dshackle.upstream.UNKNOWN_CLIENT_VERSION
 import io.emeraldpay.dshackle.upstream.Upstream
 import io.emeraldpay.dshackle.upstream.UpstreamAvailability
+import io.emeraldpay.dshackle.upstream.UpstreamGate
 import io.emeraldpay.dshackle.upstream.UpstreamRateLimiter
 import io.emeraldpay.dshackle.upstream.UpstreamRpcMethodsDetector
 import io.emeraldpay.dshackle.upstream.UpstreamRpcMethodsDetectorBuilder
@@ -51,7 +53,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Supplier
 
-open class GenericUpstream(
+open class GenericUpstream @JvmOverloads constructor(
     id: String,
     private val chain: Chain,
     hash: Short,
@@ -70,6 +72,7 @@ open class GenericUpstream(
     private val rateLimiter: UpstreamRateLimiter? = null,
     private val syncRateLimiter: UpstreamRateLimiter? = null,
     private val laggingRateLimiter: UpstreamRateLimiter? = null,
+    dailyLimit: Long? = null,
 ) : DefaultUpstream(id, hash, null, UpstreamAvailability.OK, options, role, targets, node, chainConfig, chain, rateLimiter, syncRateLimiter, laggingRateLimiter),
     Lifecycle {
     constructor(
@@ -112,9 +115,12 @@ open class GenericUpstream(
         UpstreamRateLimiter.create(
             (config.connection as? UpstreamsConfig.RpcConnection)?.rpc?.laggingRateLimit,
         ),
+        (config.connection as? UpstreamsConfig.RpcConnection)?.rpc?.dailyLimit,
     ) {
         rpcMethodsDetector = upstreamRpcMethodsDetectorBuilder(this, config)
-        detectRpcMethods(config, buildMethods)
+        if (!getOptions().passive) {
+            detectRpcMethods(config, buildMethods)
+        }
         rpcConnectionUrl = (config.connection as? UpstreamsConfig.RpcConnection)
             ?.let { it.rpc?.url ?: it.ws?.url }
     }
@@ -128,6 +134,15 @@ open class GenericUpstream(
     private val hasLiveSubscriptionHead: AtomicBoolean = AtomicBoolean(getOptions().disableLivenessSubscriptionValidation)
     private val hasPendingTxs = AtomicBoolean(getOptions().disablePendingTxValidation)
 
+    // set before the connector, it wraps the connector's reader
+    private val gate = UpstreamGate(
+        id,
+        rateLimiter,
+        dailyLimit,
+        group = node?.labels?.get("provider")
+            ?.takeIf { options.groupCooldown }
+            ?.let { ProviderCooldown.get(it) },
+    )
     protected val connector: GenericConnector = connectorFactory.create(this, chain)
         .also { upConnector ->
             Gauge.builder("upstream_head", upConnector.getHead()) {
@@ -165,6 +180,8 @@ open class GenericUpstream(
     override fun getIngressReader(): ChainReader {
         return connector.getIngressReader()
     }
+
+    override fun getGate(): UpstreamGate = gate
 
     override fun getLabels(): Collection<Labels> {
         return node?.let { listOf(it.labels) } ?: emptyList()
@@ -217,7 +234,7 @@ open class GenericUpstream(
         log.info("Configured for ${getChain().chainName}")
         connector.start()
 
-        if (validator != null) {
+        if (validator != null && !getOptions().passive) {
             val validSettingsResult = validator.validateUpstreamSettingsOnStartup()
             when (validSettingsResult) {
                 UPSTREAM_FATAL_SETTINGS_ERROR -> {
@@ -250,7 +267,7 @@ open class GenericUpstream(
             validationSettingsSubscription.set(
                 Flux.merge(
                     Flux.interval(
-                        Duration.ofSeconds(20),
+                        Duration.ofSeconds(getOptions().settingsValidationInterval.toLong()),
                     ).flatMap {
                         validator.validateUpstreamSettings()
                     },
@@ -356,7 +373,8 @@ open class GenericUpstream(
     }
 
     private fun upstreamStart() {
-        if (getOptions().disableValidation) {
+        val options = getOptions()
+        if (options.disableValidation || options.passive) {
             log.warn("Disable validation for upstream ${this.getId()}")
             this.setLag(0)
             this.setStatus(UpstreamAvailability.OK)
@@ -367,7 +385,7 @@ open class GenericUpstream(
                     ?.subscribe(this::setStatus),
             )
         }
-        if (!getOptions().disableLivenessSubscriptionValidation) {
+        if (!options.disableLivenessSubscriptionValidation && !options.passive) {
             livenessSubscription.set(
                 connector.headLivenessEvents().subscribe(
                     {
@@ -385,7 +403,7 @@ open class GenericUpstream(
                 ),
             )
         }
-        if (!getOptions().disablePendingTxValidation) {
+        if (!options.disablePendingTxValidation && !options.passive) {
             pendingTxSubscription.set(
                 connector.pendingTxEvents().subscribe {
                     hasPendingTxs.set(it)
@@ -393,13 +411,16 @@ open class GenericUpstream(
                 },
             )
         }
-        detectSettings()
-
-        if (!getOptions().disableBoundValidation) {
-            detectLowerBlock()
+        if (!options.disableSettingsDetection && !options.passive) {
+            detectSettings()
         }
 
-        detectFinalization()
+        // bounds from failed calls are applied even without probing
+        detectLowerBlock(!options.disableBoundValidation && !options.passive)
+
+        if (!options.disableFinalizationDetection && !options.passive) {
+            detectFinalization()
+        }
     }
 
     override fun stop() {
@@ -457,9 +478,9 @@ open class GenericUpstream(
         )
     }
 
-    private fun detectLowerBlock() {
+    private fun detectLowerBlock(probe: Boolean) {
         lowerBlockDetectorSubscription.set(
-            lowerBoundService.detectLowerBounds()
+            lowerBoundService.detectLowerBounds(probe)
                 .subscribeOn(lowerScheduler)
                 .subscribe {
                     sendUpstreamStateEvent(UPDATED)

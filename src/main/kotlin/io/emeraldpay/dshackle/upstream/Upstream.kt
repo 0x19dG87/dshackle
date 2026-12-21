@@ -63,6 +63,7 @@ interface Upstream : Lifecycle {
     fun getRateLimiter(): UpstreamRateLimiter? = null
     fun getSyncRateLimiter(): UpstreamRateLimiter? = null
     fun getLaggingRateLimiter(): UpstreamRateLimiter? = null
+    fun getGate(): UpstreamGate? = null
 
     fun <T : Upstream> cast(selfType: Class<T>): T
 

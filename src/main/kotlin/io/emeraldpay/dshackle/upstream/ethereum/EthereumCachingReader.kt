@@ -72,6 +72,10 @@ open class EthereumCachingReader(
         )
     }
 
+    // the cache only, no upstream call on a miss
+    open fun cachedBlockByHeight(height: Long): Mono<BlockContainer> =
+        caches.getBlocksByHeight().read(height)
+
     open fun logsByHash(): Reader<BlockId, Result<List<TransactionLogJson>>> {
         return directReader.logsByHashReader
     }
