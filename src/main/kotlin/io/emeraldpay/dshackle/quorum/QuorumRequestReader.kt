@@ -149,6 +149,7 @@ class QuorumRequestReader(
         val blockHash = BlockNotFoundCache.extractBlockHashFromCallParams(key.params)
         if (blockHash != null && BlockNotFoundCache.hasRecentFailure(api.getId(), blockHash)) {
             log.trace("Skipping upstream ${api.getId()} - recently failed for block $blockHash")
+            apiControl.releasePermit(api.getId())
             apiControl.request(1)
             return Mono.empty()
         }
@@ -175,6 +176,7 @@ class QuorumRequestReader(
         val methods = api.getMethods()
         if (!methods.isCallable(key.method) && !methods.isHardcoded(key.method)) {
             log.trace("Skipping upstream ${api.getId()} - method ${key.method} is not callable on this upstream")
+            apiControl.releasePermit(api.getId())
             apiControl.request(1)
             return Mono.empty()
         }
@@ -235,6 +237,10 @@ class QuorumRequestReader(
                 // it may use the error message or other details
                 //
                 val cleanErr: ChainException = getError(key, err)
+                // the gate refused to send it, so the permit taken for it is not used
+                if (cleanErr.error.code == UpstreamGate.CODE_GATE_CLOSED) {
+                    apiControl.releasePermit(api.getId())
+                }
                 // Record upstream failure metric with method and error code
                 UpstreamMetrics.recordFailure(
                     api.getChain().chainCode,

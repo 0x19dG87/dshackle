@@ -37,4 +37,9 @@ interface ApiSource : Publisher<Upstream> {
      * Default implementation does nothing - override to enable provider-level failure tracking.
      */
     fun reportFailure(upstreamId: String) {}
+
+    /**
+     * Give back the per-second permits taken for an upstream when its call was not sent after all.
+     */
+    fun releasePermit(upstreamId: String) {}
 }

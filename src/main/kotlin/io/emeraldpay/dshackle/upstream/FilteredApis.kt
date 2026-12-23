@@ -118,10 +118,11 @@ class FilteredApis(
     // Track upstreams that have been tried to prioritize untried ones in retries
     private val triedUpstreams = mutableSetOf<String>()
 
-    // Track upstreams confirmed rate-limited in this subscription to skip them silently on retries
+    // Track upstreams found without a free permit in this subscription to skip them silently on retries
     private val rateLimitedUpstreams = mutableSetOf<String>()
-    private val syncRateLimitedUpstreams = mutableSetOf<String>()
-    private val laggingRateLimitedUpstreams = mutableSetOf<String>()
+
+    // Permits taken for the upstreams emitted, to give back when the call is not sent
+    private val permits = ConcurrentHashMap<String, List<UpstreamRateLimiter>>()
 
     // Track providers that have failed to skip other upstreams from the same provider
     private val failedProviders = mutableSetOf<String>()
@@ -204,68 +205,15 @@ class FilteredApis(
                     return@filter false
                 }
 
-                // Skip rate-limited upstreams.
-                // Once an upstream is found rate-limited within this subscription, record it and skip
-                // it silently on subsequent retry rounds to avoid log spam and redundant tryAcquire calls.
-                val rateLimiter = up.getRateLimiter()
-                if (rateLimiter != null) {
-                    if (rateLimitedUpstreams.contains(upstreamId)) {
-                        this.request(1)
-                        return@filter false
-                    }
-                    if (!rateLimiter.tryAcquire()) {
-                        rateLimitedUpstreams.add(upstreamId)
-                        if (shouldLogRateLimit(upstreamId)) {
-                            log.debug("Upstream [$upstreamId] is rate-limited, skipping")
-                        }
-                        this.request(1)
-                        return@filter false
-                    }
-                }
-
-                val status = up.getStatus()
-
-                // SYNCING rate limiter
-                if (status == UpstreamAvailability.SYNCING) {
-                    val syncRateLimiter = up.getSyncRateLimiter()
-                    if (syncRateLimiter != null) {
-                        if (syncRateLimitedUpstreams.contains(upstreamId)) {
-                            this.request(1)
-                            return@filter false
-                        }
-                        if (!syncRateLimiter.tryAcquire()) {
-                            syncRateLimitedUpstreams.add(upstreamId)
-                            if (shouldLogRateLimit(upstreamId)) {
-                                log.debug("Upstream [$upstreamId] is sync-rate-limited, skipping")
-                            }
-                            this.request(1)
-                            return@filter false
-                        }
-                    }
-                }
-
-                // LAGGING rate limiter
-                if (status == UpstreamAvailability.LAGGING) {
-                    val laggingRateLimiter = up.getLaggingRateLimiter()
-                    if (laggingRateLimiter != null) {
-                        if (laggingRateLimitedUpstreams.contains(upstreamId)) {
-                            this.request(1)
-                            return@filter false
-                        }
-                        if (!laggingRateLimiter.tryAcquire()) {
-                            laggingRateLimitedUpstreams.add(upstreamId)
-                            if (shouldLogRateLimit(upstreamId)) {
-                                log.debug("Upstream [$upstreamId] is lagging-rate-limited, skipping")
-                            }
-                            this.request(1)
-                            return@filter false
-                        }
-                    }
-                }
-
                 // Skip upstream if its provider has already failed
                 val provider = up.getLabels().firstOrNull()?.get("provider")
                 if (provider != null && failedProviders.contains(provider)) {
+                    this.request(1)
+                    return@filter false
+                }
+
+                // Already found without a permit in this subscription: skip silently
+                if (rateLimitedUpstreams.contains(upstreamId)) {
                     this.request(1)
                     return@filter false
                 }
@@ -281,17 +229,26 @@ class FilteredApis(
                     return@filter false
                 }
 
-                // Mark as tried before checking matcher
-                triedUpstreams.add(upstreamId)
-
                 val matchesResponse = internalMatcher.matchesWithCause(up)
-                processMatchesResponse(upstreamId, matchesResponse)
-                matchesResponse.matched()
-                    .also {
-                        if (!it) {
-                            this.request(1)
-                        }
+                if (!matchesResponse.matched()) {
+                    triedUpstreams.add(upstreamId)
+                    processMatchesResponse(upstreamId, matchesResponse)
+                    this.request(1)
+                    return@filter false
+                }
+
+                // Permits go last, only to an upstream that passed every other check
+                if (!acquirePermits(up)) {
+                    rateLimitedUpstreams.add(upstreamId)
+                    if (shouldLogRateLimit(upstreamId)) {
+                        log.debug("Upstream [$upstreamId] is rate-limited, skipping")
                     }
+                    this.request(1)
+                    return@filter false
+                }
+
+                triedUpstreams.add(upstreamId)
+                true
             }
             .doOnNext {
                 upstreamsMatchesResponse = null
@@ -304,6 +261,38 @@ class FilteredApis(
                 }
             }
             .subscribe(subscriber)
+    }
+
+    /**
+     * Takes the per-second permits the upstream needs now: the one for its status (syncing, lagging)
+     * and the general one. Either both are taken or none.
+     */
+    private fun acquirePermits(up: Upstream): Boolean {
+        val status = up.getStatus()
+        val statusLimiter = if (status == UpstreamAvailability.SYNCING) {
+            up.getSyncRateLimiter()
+        } else if (status == UpstreamAvailability.LAGGING) {
+            up.getLaggingRateLimiter()
+        } else {
+            null
+        }
+        if (statusLimiter != null && !statusLimiter.tryAcquire()) {
+            return false
+        }
+        val limiter = up.getRateLimiter()
+        if (limiter != null && !limiter.tryAcquire()) {
+            statusLimiter?.release()
+            return false
+        }
+        val taken = listOfNotNull(statusLimiter, limiter)
+        if (taken.isNotEmpty()) {
+            permits[up.getId()] = taken
+        }
+        return true
+    }
+
+    override fun releasePermit(upstreamId: String) {
+        permits.remove(upstreamId)?.forEach { it.release() }
     }
 
     private fun processMatchesResponse(upstreamId: String, matchesResponse: MatchesResponse) {
