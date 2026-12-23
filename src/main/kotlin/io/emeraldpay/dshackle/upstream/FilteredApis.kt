@@ -138,6 +138,9 @@ class FilteredApis(
 
     private val wait = RateLimitWait.Request(chain)
 
+    // candidates looked at, for the select.tried metric
+    private val checked = AtomicInteger(0)
+
     // Upstreams called, to prioritize untried ones in retries; kept for the whole request
     private val triedUpstreams: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
@@ -204,7 +207,6 @@ class FilteredApis(
 
     override fun subscribe(subscriber: Subscriber<in Upstream>) {
         startRound()
-        var count = 0
         // one control signal asks for one upstream; the candidates are checked one by one until one fits,
         // and when the only ones left are short of a permit the next round starts in the next window
         control.asFlux()
@@ -220,7 +222,7 @@ class FilteredApis(
             .doFinally {
                 wait.finish()
                 if (Global.metricsExtended) {
-                    metrics[chain]?.tried?.record(count.toDouble())
+                    metrics[chain]?.tried?.record(checked.get().toDouble())
                 }
             }
             .doOnSubscribe {
@@ -229,9 +231,6 @@ class FilteredApis(
                     log.warn("API Source subscribed before preparing a request")
                 }
             }
-            .let { flux ->
-                if (Global.metricsExtended) flux.doOnNext { count++ } else flux
-            }
             .subscribe(subscriber)
     }
 
@@ -239,6 +238,7 @@ class FilteredApis(
     private fun next(): Flux<Optional<Upstream>> = Flux.defer {
         while (cursor < round.size) {
             val up = round[cursor++]
+            checked.incrementAndGet()
             if (accept(up)) {
                 return@defer if (cursor < round.size || canWait()) {
                     Flux.just(Optional.of(up))
