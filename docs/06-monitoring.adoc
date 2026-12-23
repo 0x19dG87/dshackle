@@ -156,6 +156,305 @@ monitoring:
 
 Where `jvm` options enabled monitoring of the JVM internals, such as memory, GC, threads, etc.
 And `extended` enables additional metrics for query selectors, etc.
+`netty-metrics.enabled: true` adds the Reactor Netty metrics of the upstream HTTP connections.
+See <<_metrics_reference>> for the full list.
+
+=== Metrics reference
+
+Names below are the Micrometer names used in the code. In Prometheus:
+
+* every name gets the `dshackle_` prefix, except `jvm.*`, `process.*` and `system.*`
+* dots become underscores
+* a counter gets `_total`: `cache.requests` is `dshackle_cache_requests_total`
+* a timer gives `_seconds_count`, `_seconds_sum` and `_seconds_max`, and also `_seconds_bucket` when it has a histogram.
+The buckets are 1, 2.5, 5, 10, 25, 50, 100, 250 and 500 ms, then 1, 5 and 30 s.
+* a distribution summary gives `_count`, `_sum` and `_max`
+
+The *When* column says what turns a metric on:
+
+* _always_: on whenever `monitoring.enabled` is true
+* _extended_: needs `monitoring.extended: true`
+* _jvm_: needs `monitoring.jvm: true`
+* _netty_: needs `monitoring.netty-metrics.enabled: true`
+
+==== Client requests
+
+[cols="2,1,2,1,3"]
+|===
+| Name | Type | Tags | When | Meaning
+
+| `request.jsonrpc.request.total`
+| counter
+| `chain`, and `method` with _extended_
+| always
+| JSON-RPC calls answered by the proxy (HTTP and WebSocket), one per item of a batch.
+
+| `request.jsonrpc.err`
+| counter
+| `chain`, `method` with _extended_
+| always
+| JSON-RPC calls answered with an error. Also counts invalid methods (`method="invalid_method"`) and bad WebSocket batches (`method="batch"`).
+
+| `request.jsonrpc.fail`
+| counter
+| `chain`, `method` with _extended_
+| always
+| JSON-RPC calls that failed to be processed at all (no answer produced).
+
+| `request.jsonrpc.call`
+| timer, no histogram
+| `chain`, `method` with _extended_
+| always
+| Time from the start of the request (the whole batch) to the answer of each call.
+
+| `request.grpc.request`
+| counter
+| `type`, `chain`
+| always
+| gRPC requests by type: `describe` and `subscribeStatus` (with `chain="NA"`), `nativeCall`, `nativeSubscribe`, `subscribeHead`.
+
+| `request.grpc.response`
+| counter
+| `type="nativeSubscribe"`, `chain`
+| always
+| Messages sent on native subscriptions.
+
+| `request.grpc.fail`
+| counter
+| none
+| always
+| gRPC requests that failed to be processed.
+
+| `request.grpc.native.request`
+| counter
+| `chain`, `method`
+| always
+| Items of gRPC `NativeCall` requests.
+
+| `request.grpc.native.request.err`
+| counter
+| `chain`, `method`
+| always
+| Items of gRPC `NativeCall` requests answered with an error.
+
+| `request.grpc.native.response`
+| timer, histogram
+| `chain`, `method`
+| always
+| Time to answer an item of a gRPC `NativeCall` request.
+
+| `native_call_failure`
+| counter
+| `upstream`, `reason`, `chain`
+| extended
+| Calls that got no answer from upstreams. `reason`: `NO_AVAIL_UPSTREAM` (no upstream was tried), `NO_RESPONSE` (tried, none answered), `UNDEFINED`.
+`upstream` is always `!all:<chain>`, not an upstream id.
+|===
+
+==== Upstreams
+
+[cols="2,1,2,1,3"]
+|===
+| Name | Type | Tags | When | Meaning
+
+| `upstreams.connected`
+| gauge
+| `chain`
+| always
+| Upstreams configured for the chain.
+
+| `upstreams.availability`
+| gauge
+| `chain`, `status`
+| always
+| Upstreams of the chain in each status: `ok`, `lagging`, `immature`, `syncing`, `unavailable`.
+
+| `upstreams.availability.status`
+| gauge
+| `chain`, `upstream`, `client_type`
+| always
+| Status of each upstream: 1 OK, 2 LAGGING, 3 IMMATURE, 4 SYNCING, 5 UNAVAILABLE.
+
+| `upstreams.lag`
+| gauge
+| `chain`, `upstream`, `client_type`
+| always
+| Blocks the upstream is behind the best head of the chain. NaN when unknown.
+
+| `upstream_head`
+| gauge
+| `upstreamId`, `chain`
+| always
+| Current height of the upstream's head (generic upstreams).
+
+| `upstream_blocks`
+| gauge
+| `blockType`, `upstreamId`, `chain`
+| always
+| Height of the blocks reported by the upstream as `SAFE_BLOCK` or `FINALIZED_BLOCK` (`blockType`).
+
+| `current_head`
+| gauge
+| `upstream`, `class`
+| always
+| Height of the head as followed by Dshackle; `class` is the head implementation.
+
+| `stuck_head`
+| gauge
+| `upstream`, `class`
+| always
+| 1 when no new head arrived within the expected time, else 0.
+
+| `grpc_head_received`
+| counter
+| `upstream`, `chain`
+| always
+| Heads received from a Dshackle/gRPC upstream.
+
+| `upstream.rpc.conn`
+| timer, histogram
+| `upstream`, `chain`, `method`
+| always
+| Time of a call through an HTTP JSON-RPC (or REST) connection.
+
+| `upstream.rpc.fail`
+| counter
+| `upstream`, `chain`
+| always
+| Calls through an HTTP connection that ended with an exception: connection error, timeout, bad HTTP status. Answers with a JSON-RPC error are not counted.
+With _extended_ the code also counts failed calls by `method` and `error_code` under this name, but Prometheus accepts only one set of tag keys per name,
+so that variant is dropped from the Prometheus output.
+
+| `upstream.ws.conn`
+| timer, histogram
+| `index`, `upstream`, `chain`
+| always
+| Time of a call through a WebSocket connection; `index` is the connection number in the pool.
+
+| `upstream.ws.fail`
+| counter
+| `index`, `upstream`, `chain`
+| always
+| Failed calls through a WebSocket connection.
+
+| `upstream.grpc.conn`
+| timer, histogram
+| `upstream`, `chain`
+| always
+| Time of a call to a Dshackle/gRPC upstream.
+
+| `upstream.grpc.fail`
+| counter
+| `upstream`, `chain`
+| always
+| Failed calls to a Dshackle/gRPC upstream.
+
+| `upstream.selected`
+| counter
+| `chain`, `upstream`, `role`, `method`
+| extended
+| Times an upstream was picked for a client call (not for broadcasts).
+
+| `upstream.failover`
+| counter
+| `chain`, `failed_upstream`, `next_upstream`, `method`
+| extended
+| Times a call moved to another upstream after an error.
+|===
+
+==== Routing
+
+[cols="2,1,2,1,3"]
+|===
+| Name | Type | Tags | When | Meaning
+
+| `select.exist`
+| distribution summary
+| `chain`, `role`
+| extended
+| Upstreams of each role (`primary`, `secondary`, `fallback`) available to a request, recorded per request.
+
+| `select.tried`
+| distribution summary
+| `chain`
+| extended
+| Candidate upstreams checked for a request, recorded per request.
+
+| `select.wait.requests`
+| counter
+| `chain`
+| always
+| Requests that waited for a rate-limit window, see <<04-upstream-config.adoc#rate-limit-wait,rate limit wait>>.
+
+| `select.wait.expired`
+| counter
+| `chain`
+| always
+| Requests that gave up after waiting `rate-limit-wait`.
+
+| `select.wait.rejected`
+| counter
+| `chain`
+| always
+| Requests that could not wait because `rate-limit-waiting` requests were already waiting.
+
+| `select.wait.duration`
+| timer, no histogram
+| `chain`
+| always
+| Total time a request spent waiting, recorded per request that waited.
+
+| `select.wait.active`
+| gauge
+| `chain`
+| always
+| Requests waiting now.
+|===
+
+==== Cache
+
+[cols="2,1,2,1,3"]
+|===
+| Name | Type | Tags | When | Meaning
+
+| `cache.requests`
+| counter
+| `cache`, `chain`, `result`
+| always
+| Cache lookups: `cache` is `blocks`, `height`, `tx` or `receipts`, `result` is `hit` or `miss`. See <<10-caching.adoc#,caching>>.
+
+| `block.not.found.cache.hits`
+| counter
+| none
+| always
+| Calls not sent to an upstream because it answered "block not found" for the same block hash in the last 5 seconds.
+
+| `block.not.found.cache.misses`
+| counter
+| none
+| always
+| Lookups in that cache that found nothing.
+|===
+
+==== Process
+
+[cols="2,1,3"]
+|===
+| Name | When | Meaning
+
+| `executor.*` (`executor.active`, `executor.queued`, `executor.completed`, `executor.pool.size`, `executor`, `executor.idle`, ...)
+| always
+| Thread pools, tagged by `name`: the gRPC server pool, Dshackle's own schedulers, and Reactor's `parallel` and `single` schedulers.
+Standard Micrometer executor metrics.
+
+| `jvm.*`, `process.*`, `system.*`
+| jvm
+| Standard Micrometer JVM metrics: memory, GC, threads, class loading, CPU. No `dshackle_` prefix.
+
+| `reactor.netty.connection.provider.*`, `reactor.netty.http.client.*`
+| netty
+| Reactor Netty metrics of the HTTP connections to upstreams: pool size, pending connections, connect and response time, data sent and received.
+|===
 
 == Grafana Dashboard
 
