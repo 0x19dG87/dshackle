@@ -47,5 +47,31 @@ class UpstreamRateLimiter(
     companion object {
         fun create(maxRps: Int?): UpstreamRateLimiter? =
             if (maxRps != null && maxRps > 0) UpstreamRateLimiter(maxRps) else null
+
+        /**
+         * Takes the per-second permits a call to the upstream needs now: the one for its status (syncing, lagging)
+         * and the general one. Either both are taken or none.
+         *
+         * @return the limiters a permit was taken from, to give back if the call is not sent; null if one is missing
+         */
+        fun acquire(up: Upstream): List<UpstreamRateLimiter>? {
+            val status = up.getStatus()
+            val statusLimiter = if (status == UpstreamAvailability.SYNCING) {
+                up.getSyncRateLimiter()
+            } else if (status == UpstreamAvailability.LAGGING) {
+                up.getLaggingRateLimiter()
+            } else {
+                null
+            }
+            if (statusLimiter != null && !statusLimiter.tryAcquire()) {
+                return null
+            }
+            val limiter = up.getRateLimiter()
+            if (limiter != null && !limiter.tryAcquire()) {
+                statusLimiter?.release()
+                return null
+            }
+            return listOfNotNull(statusLimiter, limiter)
+        }
     }
 }

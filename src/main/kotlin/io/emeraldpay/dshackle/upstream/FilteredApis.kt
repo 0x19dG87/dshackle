@@ -337,28 +337,8 @@ class FilteredApis(
         return true
     }
 
-    /**
-     * Takes the per-second permits the upstream needs now: the one for its status (syncing, lagging)
-     * and the general one. Either both are taken or none.
-     */
     private fun acquirePermits(up: Upstream): Boolean {
-        val status = up.getStatus()
-        val statusLimiter = if (status == UpstreamAvailability.SYNCING) {
-            up.getSyncRateLimiter()
-        } else if (status == UpstreamAvailability.LAGGING) {
-            up.getLaggingRateLimiter()
-        } else {
-            null
-        }
-        if (statusLimiter != null && !statusLimiter.tryAcquire()) {
-            return false
-        }
-        val limiter = up.getRateLimiter()
-        if (limiter != null && !limiter.tryAcquire()) {
-            statusLimiter?.release()
-            return false
-        }
-        val taken = listOfNotNull(statusLimiter, limiter)
+        val taken = UpstreamRateLimiter.acquire(up) ?: return false
         if (taken.isNotEmpty()) {
             permits[up.getId()] = taken
         }

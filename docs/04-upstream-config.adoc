@@ -355,9 +355,14 @@ Auth errors never pause the group, they belong to one key.
 
 `eth_sendRawTransaction` (and other broadcast methods) goes to several upstreams in parallel, so the transaction propagates fast:
 
-* Primary and secondary upstreams get it. Fallback upstreams get it only if none of the others accepted it.
-* Of the upstreams with the same `provider` label, only one gets it: a random one that isn't paused. Keys of one provider reach the same nodes.
+* Primary and secondary upstreams get it. Fallback upstreams get it only if none of the others accepted it, or none of them could take it now.
+* Of the upstreams with the same `provider` label, only one gets it: a random one that isn't paused and has a free `rate-limit` permit.
+Keys of one provider reach the same nodes. A provider whose keys are all paused doesn't get it.
+* Each provider (and each upstream without a `provider` label) gets it at most once.
 * The client gets the answer of the first upstream that accepted the transaction. The other calls finish in background.
+* A broadcast takes a `rate-limit` permit like any other call. When no upstream has one, it waits for the next second, see <<rate-limit-wait>>.
+Upstreams that were short of a permit get the transaction later in background, within `rate-limit-wait`, also after the client has its answer.
+* If the client leaves before anything was sent, nothing is sent.
 
 [source,yaml]
 ----
