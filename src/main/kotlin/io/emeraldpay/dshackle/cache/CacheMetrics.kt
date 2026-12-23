@@ -52,6 +52,13 @@ object CacheMetrics {
         getCounter(cacheType, chain, "miss").increment()
     }
 
+    /**
+     * Record a lookup with any result, such as `shared` for a call joined while in flight.
+     */
+    fun record(cacheType: String, chain: String, result: String) {
+        getCounter(cacheType, chain, result).increment()
+    }
+
     private fun getCounter(cache: String, chain: String, result: String): Counter {
         val key = "$cache:$chain:$result"
         return counters.computeIfAbsent(key) {

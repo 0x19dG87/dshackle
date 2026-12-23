@@ -55,7 +55,49 @@ Requests answered without an upstream call:
 |===
 
 On a miss the request goes to an upstream. Requests that select upstreams by labels skip the head and block cache.
-Calls with transaction details (`true`), `eth_call` and `eth_getLogs` are not cached.
+Blocks by number with transaction details (`true`), `eth_call` at a block number or tag, and `eth_getLogs` are not cached.
+
+[#pinned-requests]
+==== Requests pinned to a block hash
+
+A request that names its block by hash gets an answer that never changes, and a reorg can't make it wrong:
+an orphaned block is simply not asked for again. Dshackle keeps these answers in Redis, also for the head block:
+
+* `eth_call` at a block hash: `[call, "0x<hash>"]` or `[call, {"blockHash": "0x<hash>"}]`
+* `eth_getBlockReceipts` by hash: `["0x<hash>"]` or `[{"blockHash": "0x<hash>"}]`
+* `eth_getBlockByHash(hash, true)`
+
+`eth_getLogs` with a `blockHash` filter is not cached: a provider may answer `[]` for a block it hasn't seen yet,
+and a cached `[]` would hide the events.
+
+Identical requests in flight at the same time share one upstream call, with or without Redis.
+Subgraphs following the head ask for the same block within milliseconds, before any answer could be cached:
+only one of them reaches an upstream.
+
+* The key is the method and its parameters, whatever their key order or letter case. Every field of the call counts, `gas` included.
+* Only answers are kept: never `null` (the upstream may not have the block yet), errors or timeouts. Reverts are not kept either.
+* Not cached: `requireCanonical: true` (the answer depends on the current chain), `eth_call` with state overrides,
+answers over 8 MB, signed answers (gRPC requests with a nonce) and streamed answers.
+* The answer for a block hash is the same from every upstream, so a request that selects upstreams by labels
+can get an answer from the cache that another upstream gave.
+* A Redis that doesn't answer in time is skipped: the request goes to an upstream.
+
+[source,yaml]
+----
+cache:
+  # default true
+  pinned-requests: true
+  # how long an answer is kept, default 10m
+  pinned-ttl: 10m
+----
+
+Repeats come within seconds, from clients following the head, so a few minutes are enough.
+A longer TTL mostly keeps answers of a historical sync, which never asks for them again.
+
+The hit rate is in `cache.requests` with the method as `cache` (`eth_call`, `eth_getBlockReceipts`, ...) and `result`
+`hit` (from Redis), `shared` (joined a call in flight) or `miss` (sent to an upstream).
+
+Use an eviction policy such as `maxmemory-policy allkeys-lru` in Redis: without one, Redis refuses new answers once it's full.
 
 [#reorg-depth]
 ==== Reorg depth
@@ -89,6 +131,7 @@ Set it above the deepest reorg seen on the chain: Dshackle logs each one as `Reo
 Dshackle also evicts the data of replaced blocks: it detects a reorg when the head brings a new block at a known height, or a block whose parent differs from the block cached at the parent's height, and follows the parents down while they are cached.
 
 The hit rate is reported by the `cache.requests` metric (`dshackle_cache_requests_total` in Prometheus) with tags `cache` (`blocks`, `height`, `tx`, `receipts`), `chain` and `result` (`hit` or `miss`).
+Requests pinned to a block hash are reported there too, see <<pinned-requests>>.
 
 === Redis cache
 

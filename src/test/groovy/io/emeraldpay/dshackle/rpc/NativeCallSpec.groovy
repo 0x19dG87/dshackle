@@ -723,4 +723,88 @@ class NativeCallSpec extends Specification {
         1 * cacheMock.execute(10, "eth_test", []) >> Mono.just('{"result": "foo"}'.bytes)
         new String(act.block().payload) == '{"result": "foo"}'
     }
+
+    private static final String PINNED_HASH = "0xd64f6041d2374ae7b65f290b1e8c95f3665e07d650ba5d878d2f48cbd33b1ed5"
+
+    private static NativeCall.ValidCallContext<NativeCall.ParsedCallDetails> pinnedCall(Multistream upstream, Long nonce = null, boolean stream = false) {
+        def params = new ListParams([[to: "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c", data: "0x313ce567"], [blockHash: PINNED_HASH]])
+        return new NativeCall.ValidCallContext<NativeCall.ParsedCallDetails>(1, nonce, upstream,
+                new Selector.UpstreamFilter(Selector.empty), new AlwaysQuorum(),
+                new NativeCall.ParsedCallDetails("eth_call", params),
+                new NativeCall.NoneRequestDecorator(), new NativeCall.NoneResultDecorator(), null, stream, "reqId", 1)
+    }
+
+    def "Identical pinned requests in flight share one upstream read"() {
+        setup:
+        def nativeCall = nativeCall()
+        def upstream = TestingCommons.multistream(TestingCommons.api())
+        def answer = reactor.core.publisher.Sinks.<RequestReader.Result>one()
+        def reads = new AtomicInteger()
+        nativeCall.requestReaderFactory = Stub(RequestReaderFactory) {
+            create(_) >> Stub(RequestReader) {
+                read(_) >> { reads.incrementAndGet(); answer.asMono() }
+                attempts() >> new AtomicInteger(1)
+            }
+        }
+        when:
+        def first = nativeCall.executeOnRemote(pinnedCall(upstream)).toFuture()
+        def second = nativeCall.executeOnRemote(pinnedCall(upstream)).toFuture()
+        answer.tryEmitValue(new RequestReader.Result('"0x12"'.bytes, null, 1, [], null))
+        then:
+        new String(first.get().result) == '"0x12"'
+        new String(second.get().result) == '"0x12"'
+        !first.get().isError()
+        reads.get() == 1
+    }
+
+    def "Pinned answer from Redis gives a valid result without a read"() {
+        setup:
+        def nativeCall = nativeCall()
+        def upstream = TestingCommons.multistream(TestingCommons.api())
+        def stored = new java.util.concurrent.ConcurrentHashMap<String, byte[]>()
+        upstream.caches.setPinnedRedis(Stub(io.lettuce.core.api.reactive.RedisReactiveCommands) {
+            get(_) >> { args -> Mono.justOrEmpty(stored[args[0]]) }
+            setex(_, _, _) >> { args -> stored[args[0]] = args[2]; Mono.just("OK") }
+        })
+        def reads = new AtomicInteger()
+        nativeCall.requestReaderFactory = Stub(RequestReaderFactory) {
+            create(_) >> Stub(RequestReader) {
+                read(_) >> { reads.incrementAndGet(); Mono.just(new RequestReader.Result('"0x12"'.bytes, null, 1, [], null)) }
+                attempts() >> new AtomicInteger(1)
+            }
+        }
+        when:
+        nativeCall.executeOnRemote(pinnedCall(upstream)).block(Duration.ofSeconds(1))
+        def hit = nativeCall.executeOnRemote(pinnedCall(upstream)).block(Duration.ofSeconds(1))
+        then:
+        reads.get() == 1
+        !hit.isError()
+        new String(hit.result) == '"0x12"'
+        hit.id == 1
+    }
+
+    def "Signed and streamed requests bypass the pinned cache"() {
+        setup:
+        def nativeCall = nativeCall()
+        def upstream = TestingCommons.multistream(TestingCommons.api())
+        def answer = reactor.core.publisher.Sinks.<RequestReader.Result>one()
+        def reads = new AtomicInteger()
+        nativeCall.requestReaderFactory = Stub(RequestReaderFactory) {
+            create(_) >> Stub(RequestReader) {
+                read(_) >> { reads.incrementAndGet(); answer.asMono() }
+                attempts() >> new AtomicInteger(1)
+            }
+        }
+        when:
+        def a = nativeCall.executeOnRemote(pinnedCall(upstream, nonce, stream)).toFuture()
+        def b = nativeCall.executeOnRemote(pinnedCall(upstream, nonce, stream)).toFuture()
+        answer.tryEmitValue(new RequestReader.Result('"0x12"'.bytes, null, 1, [], null))
+        a.get(); b.get()
+        then:
+        reads.get() == 2
+        where:
+        nonce | stream
+        10L   | false
+        null  | true
+    }
 }

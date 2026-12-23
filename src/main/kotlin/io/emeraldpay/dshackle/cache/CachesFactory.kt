@@ -156,7 +156,11 @@ open class CachesFactory(
             caches.setReceipts(ReceiptRedisCache(redis.reactive(), chain))
             caches.setHeightByHash(HeightByHashRedisCache(redis.reactive(), chain))
         }
-        return caches.build()
+        return caches.build().also { built ->
+            built.pinnedEnabled = cacheConfig.pinnedRequests
+            built.setPinnedTtl(cacheConfig.pinnedTtl)
+            redis?.let { built.setPinnedRedis(it.reactive()) }
+        }
     }
 
     fun getCaches(chain: Chain): Caches {

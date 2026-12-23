@@ -26,6 +26,7 @@ import io.emeraldpay.dshackle.Global
 import io.emeraldpay.dshackle.Global.Companion.nullValue
 import io.emeraldpay.dshackle.SilentException
 import io.emeraldpay.dshackle.cache.Caches
+import io.emeraldpay.dshackle.cache.PinnedRequests
 import io.emeraldpay.dshackle.config.MainConfig
 import io.emeraldpay.dshackle.data.BlockContainer
 import io.emeraldpay.dshackle.quorum.CallQuorum
@@ -459,8 +460,8 @@ open class NativeCall(
             streamRequest = false
         }
 
-        return reader
-            .read(ctx.payload.toChainRequest(ctx.nonce, ctx.forwardedSelector, streamRequest))
+        val remote = Mono.defer { reader.read(ctx.payload.toChainRequest(ctx.nonce, ctx.forwardedSelector, streamRequest)) }
+        return pinned(ctx, streamRequest, remote)
             .doOnNext { cacheBlock(ctx, it) }
             .map {
                 val resolvedUpstreamData = it.resolvedUpstreamData.ifEmpty {
@@ -493,6 +494,19 @@ open class NativeCall(
                     }
                 },
             )
+    }
+
+    /**
+     * A request pinned to a block hash is answered from the cache, or shares the call of an identical request
+     * in flight. Not for signed answers (a cached one has no signature), streams or label selectors.
+     */
+    private fun pinned(ctx: ValidCallContext<ParsedCallDetails>, streamRequest: Boolean, remote: Mono<RequestReader.Result>): Mono<RequestReader.Result> {
+        if (ctx.nonce != null || streamRequest || ctx.forwardedSelector != null) {
+            return remote
+        }
+        val cache = ctx.upstream.caches.getPinned() ?: return remote
+        val key = PinnedRequests.key(ctx.payload.method, ctx.payload.params) ?: return remote
+        return cache.read(ctx.payload.method, key, remote)
     }
 
     // a block by number/hash without tx details is kept as received, so the cache can answer the next request for it

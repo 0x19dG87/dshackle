@@ -22,6 +22,11 @@ class CacheConfig {
     var redis: Redis? = null
     var memory: Memory = Memory()
 
+    // requests pinned to a block hash (eth_call at a hash, receipts by hash, ...) are cached in Redis
+    // and identical ones in flight share one upstream call
+    var pinnedRequests: Boolean = true
+    var pinnedTtl: java.time.Duration = io.emeraldpay.dshackle.cache.PinnedRequests.DEFAULT_TTL
+
     class Memory(
         var blocks: Int = 64,
         var heights: Int = 512,

@@ -47,4 +47,20 @@ class CacheConfigReaderSpec extends Specification {
         //later may be not null if we support something else besides Redis
         act == null
     }
+
+    def "Read pinned request settings"() {
+        setup:
+        def config = new ByteArrayInputStream(yaml.bytes)
+        when:
+        def act = reader.read(config)
+        then:
+        act.pinnedRequests == enabled
+        act.pinnedTtl == ttl
+        where:
+        yaml                                                | enabled | ttl
+        "cache:\n  pinned-requests: false\n"               | false   | java.time.Duration.ofMinutes(10)
+        "cache:\n  pinned-ttl: 2m\n"                       | true    | java.time.Duration.ofMinutes(2)
+        "cache:\n  pinned-ttl: 0s\n  memory:\n    blocks: 10\n" | true | java.time.Duration.ofMinutes(10)
+        "cache:\n  memory:\n    blocks: 10\n"             | true    | java.time.Duration.ofMinutes(10)
+    }
 }

@@ -426,6 +426,7 @@ The *When* column says what turns a metric on:
 | `cache`, `chain`, `result`
 | always
 | Cache lookups: `cache` is `blocks`, `height`, `tx` or `receipts`, `result` is `hit` or `miss`. See <<10-caching.adoc#,caching>>.
+For requests pinned to a block hash `cache` is the method and `result` is `hit`, `shared` or `miss`, see <<10-caching.adoc#pinned-requests,pinned requests>>.
 
 | `block.not.found.cache.hits`
 | counter

@@ -29,6 +29,7 @@ import io.emeraldpay.dshackle.upstream.ethereum.json.BlockJson
 import io.emeraldpay.dshackle.upstream.ethereum.json.TransactionJson
 import io.emeraldpay.dshackle.upstream.ethereum.json.TransactionReceiptJson
 import io.lettuce.core.api.StatefulRedisConnection
+import io.lettuce.core.api.reactive.RedisReactiveCommands
 import org.slf4j.LoggerFactory
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
@@ -68,6 +69,29 @@ open class Caches(
     }
 
     private val memHeightByHash: HeightByHashMemCache = HeightByHashMemCache()
+
+    // answers pinned to a block hash, in Redis once it's connected
+    @Volatile
+    private var pinned = PinnedRequests(chain)
+
+    /**
+     * Keep answers pinned to a block hash for this long. Set before Redis is connected.
+     */
+    fun setPinnedTtl(ttl: java.time.Duration) {
+        pinned = PinnedRequests(chain, ttl).also { it.redis = pinned.redis }
+    }
+
+    @Volatile
+    var pinnedEnabled: Boolean = true
+
+    /**
+     * The cache of requests pinned to a block hash, null when caching is off for the chain.
+     */
+    fun getPinned(): PinnedRequests? = pinned.takeIf { cacheEnabled && pinnedEnabled }
+
+    fun setPinnedRedis(redis: RedisReactiveCommands<String, ByteArray>) {
+        pinned.redis = redis
+    }
 
     @Volatile
     private var blocksByHash: Reader<BlockId, BlockContainer>
@@ -171,6 +195,8 @@ open class Caches(
         blocksByHash = MetricsTrackingReader(unmeteredBlocksByHash, "blocks", chainCode)
         txsByHash = MetricsTrackingReader(CompoundReader(memTxsByHash, newRedisTx), "tx", chainCode)
         receiptByHash = MetricsTrackingReader(CompoundReader(memReceipts, newRedisReceipts), "receipts", chainCode)
+
+        pinned.redis = reactive
 
         log.info("Caches for $chain upgraded with Redis")
     }

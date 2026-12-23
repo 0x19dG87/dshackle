@@ -45,6 +45,8 @@ class CacheConfigReader : YamlConfigReader<CacheConfig>() {
                     config.redis = redis
                 }
             }
+            val pinnedEnabled = getValueAsBool(node, "pinned-requests")?.also { config.pinnedRequests = it }
+            val pinnedTtl = getValueAsDuration(node, "pinned-ttl")?.takeIf { !it.isNegative && !it.isZero }?.also { config.pinnedTtl = it }
             val memory = getMapping(node, "memory")
             memory?.let { memNode ->
                 getValueAsInt(memNode, "blocks")?.let { config.memory.blocks = it }
@@ -67,7 +69,7 @@ class CacheConfigReader : YamlConfigReader<CacheConfig>() {
                     config.reorgDepth += chain to depth
                 }
             }
-            if (config.redis == null && memory == null && reorg == null) {
+            if (config.redis == null && memory == null && reorg == null && pinnedEnabled == null && pinnedTtl == null) {
                 return null
             }
             config
