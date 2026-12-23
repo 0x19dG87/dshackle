@@ -59,6 +59,8 @@ class QuorumRequestReader(
 
     companion object {
         private val log = LoggerFactory.getLogger(QuorumRequestReader::class.java)
+
+        const val BUSY = "all upstreams busy, retry later"
     }
 
     constructor(apiControl: ApiSource, quorum: CallQuorum) : this(apiControl, quorum, DisabledSigner())
@@ -302,9 +304,16 @@ class QuorumRequestReader(
     }
 
     private fun noResponse(method: String, q: CallQuorum): Mono<Result> {
+        // the wording must not look like a provider rate limit or an EVM failure to the clients
+        if (apiControl.skippedRateLimited()) {
+            return Mono.error(RpcException(1, "No response for method $method: $BUSY"))
+        }
         return apiControl.upstreamsMatchesResponse()?.run {
             val cause = getCause(method) ?: return Mono.error(RpcException(1, "No response for method $method", getFullCause()))
-            if (cause.shouldReturnNull) {
+            if (cause.shouldReturnNull && apiControl.skippedPaused()) {
+                // the upstreams that could have the data were not asked, the null would be a guess
+                Mono.error(RpcException(1, "No response for method $method: upstreams are paused"))
+            } else if (cause.shouldReturnNull) {
                 Mono.just(
                     Result(Global.nullValue, null, 1, emptyList(), null, emptyMap()),
                 )

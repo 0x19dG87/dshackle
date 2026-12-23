@@ -124,6 +124,14 @@ class FilteredApis(
     // Permits taken for the upstreams emitted, to give back when the call is not sent
     private val permits = ConcurrentHashMap<String, List<UpstreamRateLimiter>>()
 
+    // Upstreams skipped before their height and methods were checked: without them
+    // the recorded mismatches don't tell whether the data exists
+    @Volatile
+    private var rateLimited = false
+
+    @Volatile
+    private var paused = false
+
     // Track providers that have failed to skip other upstreams from the same provider
     private val failedProviders = mutableSetOf<String>()
 
@@ -201,6 +209,7 @@ class FilteredApis(
 
                 // Skip upstreams paused after a rate-limit or auth error, or out of their daily budget
                 if (up.getGate()?.isOpen() == false) {
+                    paused = true
                     this.request(1)
                     return@filter false
                 }
@@ -240,6 +249,7 @@ class FilteredApis(
                 // Permits go last, only to an upstream that passed every other check
                 if (!acquirePermits(up)) {
                     rateLimitedUpstreams.add(upstreamId)
+                    rateLimited = true
                     if (shouldLogRateLimit(upstreamId)) {
                         log.debug("Upstream [$upstreamId] is rate-limited, skipping")
                     }
@@ -290,6 +300,10 @@ class FilteredApis(
         }
         return true
     }
+
+    override fun skippedRateLimited(): Boolean = rateLimited
+
+    override fun skippedPaused(): Boolean = paused
 
     override fun releasePermit(upstreamId: String) {
         permits.remove(upstreamId)?.forEach { it.release() }

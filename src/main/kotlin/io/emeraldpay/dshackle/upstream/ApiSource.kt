@@ -42,4 +42,14 @@ interface ApiSource : Publisher<Upstream> {
      * Give back the per-second permits taken for an upstream when its call was not sent after all.
      */
     fun releasePermit(upstreamId: String) {}
+
+    /**
+     * An upstream was skipped only because it had no free per-second permit, without its height or methods checked.
+     */
+    fun skippedRateLimited(): Boolean = false
+
+    /**
+     * An upstream was skipped because it is paused or out of its daily budget, without its height or methods checked.
+     */
+    fun skippedPaused(): Boolean = false
 }
