@@ -25,8 +25,11 @@ import io.micrometer.core.instrument.Tag
 import org.reactivestreams.Subscriber
 import org.slf4j.LoggerFactory
 import reactor.core.publisher.Flux
+import reactor.core.publisher.Mono
 import reactor.core.publisher.Sinks
+import java.time.Duration
 import java.util.EnumMap
+import java.util.Optional
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.Lock
@@ -72,6 +75,12 @@ class FilteredApis(
             }
         }
 
+        // request() and resolve() come from the reader's threads, at times two at once
+        private val EMIT_RETRY = Duration.ofMillis(100)
+
+        // the deadline of a busy-looping handler starts when it is made, so one is made per emit
+        private fun emitRetry() = Sinks.EmitFailureHandler.busyLooping(EMIT_RETRY)
+
         private val metrics = EnumMap<Chain, Monitoring>(Chain::class.java)
         private val metricsSetup: Lock = ReentrantLock()
     }
@@ -111,15 +120,32 @@ class FilteredApis(
 
     private val counter: AtomicInteger = AtomicInteger(0)
 
+    @Volatile
     private var started = false
     private val control = Sinks.many().unicast().onBackpressureBuffer<Boolean>()
+    private val resolved = Sinks.empty<Void>()
+
+    @Volatile
     private var upstreamsMatchesResponse: UpstreamsMatchesResponse? = UpstreamsMatchesResponse()
 
-    // Track upstreams that have been tried to prioritize untried ones in retries
-    private val triedUpstreams = mutableSetOf<String>()
+    // The rounds run one at a time, but a round after a wait runs on the timer thread
+    // and the reader reports failures from its own threads, so the state is kept thread-safe
+    @Volatile
+    private var round: List<Upstream> = emptyList()
 
-    // Track upstreams found without a free permit in this subscription to skip them silently on retries
-    private val rateLimitedUpstreams = mutableSetOf<String>()
+    @Volatile
+    private var cursor = 0
+
+    private val wait = RateLimitWait.Request(chain)
+
+    // Upstreams called, to prioritize untried ones in retries; kept for the whole request
+    private val triedUpstreams: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    // Upstreams the matcher rejected in this round; checked again after a wait
+    private val rejectedUpstreams: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    // Upstreams found without a free permit in this round to skip them silently on retries
+    private val rateLimitedUpstreams: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     // Permits taken for the upstreams emitted, to give back when the call is not sent
     private val permits = ConcurrentHashMap<String, List<UpstreamRateLimiter>>()
@@ -133,7 +159,7 @@ class FilteredApis(
     private var paused = false
 
     // Track providers that have failed to skip other upstreams from the same provider
-    private val failedProviders = mutableSetOf<String>()
+    private val failedProviders: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     init {
         fallbackUpstreams = allUpstreams.filter {
@@ -177,92 +203,25 @@ class FilteredApis(
     }
 
     override fun subscribe(subscriber: Subscriber<in Upstream>) {
-        // Phase 1: try PRIMARY upstreams
-        val first = Flux.fromIterable(primaryUpstreams.sortedBy { it.getStatus().grpcId })
-        // Phase 2: try SECONDARY upstreams
-        val second = Flux.fromIterable(secondaryUpstreams.sortedBy { it.getStatus().grpcId })
-        // Phase 3: try FALLBACK upstreams (before any retries)
-        val third = Flux.fromIterable(fallbackUpstreams.sortedBy { it.getStatus().grpcId })
-        // Phase 4: retries - try all upstreams again, but filter will skip already-tried ones
-        // until all unique upstreams have been tried at least once
-        val retries = (0 until this.retries).map {
-            Flux.fromIterable(standardWithFallback.sortedBy { up -> up.getStatus().grpcId })
-        }.let { Flux.concat(it) }
-
-        val size = primaryUpstreams.size + secondaryUpstreams.size + fallbackUpstreams.size + standardWithFallback.size * this.retries
-        var result = Flux.concat(first, second, third, retries).take(size.toLong(), false)
-
-        if (Global.metricsExtended) {
-            var count = 0
-            result = result
-                .doOnNext { count++ }
-                .doFinally { metrics[chain]?.tried?.record(count.toDouble()) }
-        }
-
-        val totalUniqueUpstreams = standardWithFallback.size
-
+        startRound()
+        var count = 0
+        // one control signal asks for one upstream; the candidates are checked one by one until one fits,
+        // and when the only ones left are short of a permit the next round starts in the next window
         control.asFlux()
-            .zipWith(result)
-            .map { it.t2 }
-            .filter { up ->
-                val upstreamId = up.getId()
-
-                // Skip upstreams paused after a rate-limit or auth error, or out of their daily budget
-                if (up.getGate()?.isOpen() == false) {
-                    paused = true
-                    this.request(1)
-                    return@filter false
-                }
-
-                // Skip upstream if its provider has already failed
-                val provider = up.getLabels().firstOrNull()?.get("provider")
-                if (provider != null && failedProviders.contains(provider)) {
-                    this.request(1)
-                    return@filter false
-                }
-
-                // Already found without a permit in this subscription: skip silently
-                if (rateLimitedUpstreams.contains(upstreamId)) {
-                    this.request(1)
-                    return@filter false
-                }
-
-                val alreadyTried = triedUpstreams.contains(upstreamId)
-                val allUpstreamsTried = triedUpstreams.size >= totalUniqueUpstreams
-
-                // Skip this upstream if:
-                // - It was already tried AND
-                // - There are still untried upstreams available
-                if (alreadyTried && !allUpstreamsTried) {
-                    this.request(1)
-                    return@filter false
-                }
-
-                val matchesResponse = internalMatcher.matchesWithCause(up)
-                if (!matchesResponse.matched()) {
-                    triedUpstreams.add(upstreamId)
-                    processMatchesResponse(upstreamId, matchesResponse)
-                    this.request(1)
-                    return@filter false
-                }
-
-                // Permits go last, only to an upstream that passed every other check
-                if (!acquirePermits(up)) {
-                    rateLimitedUpstreams.add(upstreamId)
-                    rateLimited = true
-                    if (shouldLogRateLimit(upstreamId)) {
-                        log.debug("Upstream [$upstreamId] is rate-limited, skipping")
-                    }
-                    this.request(1)
-                    return@filter false
-                }
-
-                triedUpstreams.add(upstreamId)
-                true
-            }
+            .concatMap { next() }
+            .takeWhile { it.isPresent }
+            .map { it.get() }
+            // a resolved request stops at once, also in the middle of a wait
+            .takeUntilOther(resolved.asMono())
             .doOnNext {
                 upstreamsMatchesResponse = null
                 counter.incrementAndGet()
+            }
+            .doFinally {
+                wait.finish()
+                if (Global.metricsExtended) {
+                    metrics[chain]?.tried?.record(count.toDouble())
+                }
             }
             .doOnSubscribe {
                 if (!started) {
@@ -270,7 +229,112 @@ class FilteredApis(
                     log.warn("API Source subscribed before preparing a request")
                 }
             }
+            .let { flux ->
+                if (Global.metricsExtended) flux.doOnNext { count++ } else flux
+            }
             .subscribe(subscriber)
+    }
+
+    // an empty value ends the source
+    private fun next(): Flux<Optional<Upstream>> = Flux.defer {
+        while (cursor < round.size) {
+            val up = round[cursor++]
+            if (accept(up)) {
+                return@defer if (cursor < round.size || canWait()) {
+                    Flux.just(Optional.of(up))
+                } else {
+                    // the last candidate and no wait to follow: the source ends with it, as it always did
+                    Flux.just(Optional.of(up), Optional.empty())
+                }
+            }
+        }
+        val delay = if (rateLimited) wait.next() else null
+        if (delay == null) {
+            Flux.just(Optional.empty())
+        } else {
+            Mono.delay(delay, RateLimitWait.scheduler)
+                // before the next round, which may start the next wait
+                .doOnNext { wait.woke() }
+                .doOnCancel { wait.woke() }
+                .flatMapMany {
+                    startRound()
+                    next()
+                }
+        }
+    }
+
+    private fun canWait(): Boolean = rateLimited && wait.canWait()
+
+    /**
+     * Candidates for one round: primary, secondary, fallback, then the retries over all of them, which skip the
+     * upstreams already tried until all were tried. A new round after a wait checks everything again but keeps
+     * the upstreams called and the providers failed.
+     */
+    private fun startRound() {
+        round = primaryUpstreams.sortedBy { it.getStatus().grpcId } +
+            secondaryUpstreams.sortedBy { it.getStatus().grpcId } +
+            fallbackUpstreams.sortedBy { it.getStatus().grpcId } +
+            (0 until retries).flatMap { standardWithFallback.sortedBy { up -> up.getStatus().grpcId } }
+        cursor = 0
+        rateLimitedUpstreams.clear()
+        rejectedUpstreams.clear()
+        rateLimited = false
+        paused = false
+        if (upstreamsMatchesResponse != null) {
+            upstreamsMatchesResponse = UpstreamsMatchesResponse()
+        }
+    }
+
+    private fun accept(up: Upstream): Boolean {
+        val upstreamId = up.getId()
+
+        // Skip upstreams paused after a rate-limit or auth error, or out of their daily budget
+        if (up.getGate()?.isOpen() == false) {
+            paused = true
+            return false
+        }
+
+        // Skip upstream if its provider has already failed
+        val provider = up.getLabels().firstOrNull()?.get("provider")
+        if (provider != null && failedProviders.contains(provider)) {
+            return false
+        }
+
+        // Already found without a permit in this round: skip silently
+        if (rateLimitedUpstreams.contains(upstreamId)) {
+            return false
+        }
+
+        // Skip an upstream already tried while there are still untried ones
+        val alreadyTried = triedUpstreams.contains(upstreamId) || rejectedUpstreams.contains(upstreamId)
+        val allUpstreamsTried = (triedUpstreams + rejectedUpstreams).size >= standardWithFallback.size
+        if (alreadyTried && !allUpstreamsTried) {
+            return false
+        }
+
+        val matchesResponse = internalMatcher.matchesWithCause(up)
+        if (!matchesResponse.matched()) {
+            rejectedUpstreams.add(upstreamId)
+            processMatchesResponse(upstreamId, matchesResponse)
+            return false
+        }
+
+        // Permits go last, only to an upstream that passed every other check
+        if (!acquirePermits(up)) {
+            rateLimitedUpstreams.add(upstreamId)
+            // only an upstream never called is worth a wait: one that answered already would be called again
+            // in every window, a retry costs more permits than it is worth when they are scarce
+            if (upstreamId !in triedUpstreams) {
+                rateLimited = true
+            }
+            if (shouldLogRateLimit(upstreamId)) {
+                log.debug("Upstream [$upstreamId] is rate-limited, skipping")
+            }
+            return false
+        }
+
+        triedUpstreams.add(upstreamId)
+        return true
     }
 
     /**
@@ -318,7 +382,8 @@ class FilteredApis(
     }
 
     override fun resolve() {
-        control.tryEmitComplete()
+        resolved.tryEmitEmpty()
+        control.emitComplete(emitRetry())
     }
 
     override fun reportFailure(upstreamId: String) {
@@ -331,7 +396,7 @@ class FilteredApis(
         started = true
         // TODO check the buffer size before submitting
         repeat(tries) {
-            control.tryEmitNext(true)
+            control.emitNext(true, emitRetry())
         }
     }
 

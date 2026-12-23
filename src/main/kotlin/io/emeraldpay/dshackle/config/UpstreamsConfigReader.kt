@@ -29,6 +29,7 @@ import org.yaml.snakeyaml.nodes.MappingNode
 import org.yaml.snakeyaml.nodes.Tag
 import java.io.InputStream
 import java.net.URI
+import java.time.Duration
 import java.util.Locale
 
 const val DEFAULT_MAX_CONNECTIONS = 1500
@@ -67,6 +68,11 @@ class UpstreamsConfigReader(
         }
 
         config.upstreams = ArrayList()
+        // a bare number is seconds, so `0` disables it
+        config.rateLimitWait = getValueAsString(input, "rate-limit-wait")?.let { value ->
+            value.trim().toLongOrNull()?.let { Duration.ofSeconds(it) } ?: getValueAsDuration(input, "rate-limit-wait")
+        }
+        config.rateLimitWaiting = getValueAsInt(input, "rate-limit-waiting")
 
         getValueAsString(input, "include")?.let { path ->
             fileResolver.resolve(path).let { file ->

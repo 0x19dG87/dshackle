@@ -250,7 +250,7 @@ You can specify this modes through `connector-mode` parameter in connection conf
 === Rate Limiting
 
 Dshackle supports three independent, optional rate-limit fields on the `rpc` block.
-All three use a sliding 1-second token-bucket window and skip the upstream (routing to the next available one) when the budget is exhausted.
+All three count calls in fixed windows of one wall-clock second and skip the upstream (routing to the next available one) when the budget is exhausted.
 `rate-limit` also covers Dshackle's own calls to the upstream, see <<rate-limiting-and-cooldown>>; a daily cap is set with `daily-limit`.
 
 [cols="1,3"]
@@ -284,8 +284,54 @@ upstreams:
 ----
 
 * All fields are optional. Omitting a field (or setting it to `0` / negative) means unlimited for that state.
-* If _all_ upstreams in a chain are simultaneously rate-limited, the caller receives the normal "no upstream available" response.
+* If _all_ upstreams a request could use are rate-limited, the request waits for the next second, see <<rate-limit-wait>>.
 * `sync-rate-limit` and `lagging-rate-limit` are mutually exclusive at runtime — only the one matching the current upstream status is evaluated.
+* A permit is taken only for a call that is sent: an upstream skipped for another reason (height, method, labels, already tried) keeps it.
+
+[#rate-limit-wait]
+==== Waiting for a free permit
+
+When every upstream that could serve a request has used its `rate-limit` (or `sync-rate-limit`, `lagging-rate-limit`) for the current second,
+the request waits for the next second and tries again, instead of failing at once.
+A burst above the capacity of the upstreams is spread over the next seconds.
+
+* Any upstream with a free permit is used at once, fallback included. The request waits only when none is left.
+* It waits only for upstreams skipped for a rate limit alone. Upstreams that are paused, out of `daily-limit`, behind, or without the method
+or labels never make a request wait.
+* After each wait everything is checked again: pauses, status, height. Upstreams already called are not called again before the others.
+* Waiting requests wake spread over the first 100 ms of the second.
+* The limit is for the total time spent waiting by one request, the time of the calls to upstreams doesn't count.
+* When the limit runs out, the client gets `-32002` with `No response for method <method>: all upstreams busy, retry later`,
+or the error of an upstream that was called and failed. It's never a `null` answer.
+* Internal calls (head polling, validation) never wait.
+* There is no queue: a new request can take a permit before a waiting one.
+
+The settings are in the `cluster` section:
+
+[cols="1,1,3"]
+|===
+| Option | Default | Description
+
+| `rate-limit-wait`
+| `5s`
+| Total time a request may wait. `0s` disables the wait: the request fails at once, as before.
+
+| `rate-limit-waiting`
+| `1000`
+| Requests of one chain that may wait at once. Above it a request fails at once with the same error. Each waiting request holds its client connection.
+|===
+
+[source,yaml]
+----
+cluster:
+  rate-limit-wait: 5s
+  rate-limit-waiting: 1000
+  upstreams:
+    - ...
+----
+
+Metrics, with a `chain` tag: `select.wait.requests` (requests that waited), `select.wait.expired` (gave up at the time limit),
+`select.wait.rejected` (above `rate-limit-waiting`), `select.wait.duration` (time spent waiting) and `select.wait.active` (waiting now).
 
 [#rate-limiting-and-cooldown]
 ==== Internal calls, daily limit and cooldown

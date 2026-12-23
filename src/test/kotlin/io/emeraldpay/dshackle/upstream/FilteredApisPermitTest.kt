@@ -4,9 +4,11 @@ import io.emeraldpay.dshackle.Chain
 import io.emeraldpay.dshackle.quorum.AlwaysQuorum
 import io.emeraldpay.dshackle.quorum.QuorumRequestReader
 import io.emeraldpay.dshackle.upstream.rpcclient.ListParams
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
@@ -16,6 +18,13 @@ import java.time.Duration
  * A permit is taken only for an upstream that passed every other check, so a skipped upstream keeps it.
  */
 class FilteredApisPermitTest {
+
+    // these check a single round, without the wait for the next window
+    @BeforeEach
+    fun noWait() = RateLimitWait.configure(Duration.ZERO, null)
+
+    @AfterEach
+    fun resetWait() = RateLimitWait.reset()
 
     private val ups = RateLimitTestUpstreams()
 

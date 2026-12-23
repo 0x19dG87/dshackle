@@ -26,6 +26,7 @@ import io.emeraldpay.dshackle.config.MainConfigReader
 import io.emeraldpay.dshackle.config.MonitoringConfig
 import io.emeraldpay.dshackle.config.TokensConfig
 import io.emeraldpay.dshackle.config.UpstreamsConfig
+import io.emeraldpay.dshackle.upstream.RateLimitWait
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Autowired
@@ -116,6 +117,7 @@ open class Config(
 
     @Bean
     open fun upstreamsConfig(@Autowired mainConfig: MainConfig): UpstreamsConfig? {
+        mainConfig.upstreams?.let { RateLimitWait.configure(it.rateLimitWait, it.rateLimitWaiting) }
         return mainConfig.upstreams
     }
 

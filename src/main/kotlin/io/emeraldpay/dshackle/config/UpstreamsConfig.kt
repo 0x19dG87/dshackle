@@ -30,6 +30,10 @@ import java.util.concurrent.ConcurrentHashMap
 data class UpstreamsConfig(
     var defaultOptions: MutableList<ChainOptions.DefaultOptions> = ArrayList(),
     var upstreams: MutableList<Upstream<out UpstreamConnection>> = ArrayList(),
+    // how long a request may wait in total for the next rate limit window when no upstream has a free permit
+    var rateLimitWait: java.time.Duration? = null,
+    // how many requests of one chain may wait at once
+    var rateLimitWaiting: Int? = null,
 ) {
 
     data class Upstream<T : UpstreamConnection>(

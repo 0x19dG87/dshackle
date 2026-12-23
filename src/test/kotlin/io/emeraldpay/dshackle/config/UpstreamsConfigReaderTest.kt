@@ -13,6 +13,22 @@ import java.io.File
 class UpstreamsConfigReaderTest {
 
     @Test
+    fun `should parse rate limit wait`() {
+        val reader = UpstreamsConfigReader(FileResolver(File(".")), ChainOptionsReader())
+
+        val set = reader.readInternal("rate-limit-wait: 2s\nrate-limit-waiting: 50\nupstreams: []".byteInputStream())
+        assertEquals(java.time.Duration.ofSeconds(2), set.rateLimitWait)
+        assertEquals(50, set.rateLimitWaiting)
+
+        val zero = reader.readInternal("rate-limit-wait: 0\nupstreams: []".byteInputStream())
+        assertEquals(java.time.Duration.ZERO, zero.rateLimitWait)
+
+        val unset = reader.readInternal("upstreams: []".byteInputStream())
+        assertEquals(null, unset.rateLimitWait)
+        assertEquals(null, unset.rateLimitWaiting)
+    }
+
+    @Test
     fun `should parse additional settings with lower bounds`() {
         val yaml = """
             version: v1

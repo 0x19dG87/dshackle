@@ -9,6 +9,7 @@ import io.emeraldpay.dshackle.config.MainConfig
 import io.emeraldpay.dshackle.config.UpstreamsConfig
 import io.emeraldpay.dshackle.config.UpstreamsConfigReader
 import io.emeraldpay.dshackle.foundation.ChainOptionsReader
+import io.emeraldpay.dshackle.upstream.RateLimitWait
 import org.springframework.stereotype.Component
 
 @Component
@@ -32,6 +33,7 @@ class ReloadConfigService(
 
     fun updateUpstreamsConfig(newConfig: UpstreamsConfig) {
         mainConfig.upstreams = newConfig
+        RateLimitWait.configure(newConfig.rateLimitWait, newConfig.rateLimitWaiting)
     }
 
     fun updateHealthChains(newChains: Map<Chain, HealthConfig.ChainConfig>) {

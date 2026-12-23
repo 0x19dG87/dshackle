@@ -5,13 +5,16 @@ import io.emeraldpay.dshackle.Global
 import io.emeraldpay.dshackle.upstream.ChainRequest
 import io.emeraldpay.dshackle.upstream.FilteredApis
 import io.emeraldpay.dshackle.upstream.RateLimitTestUpstreams
+import io.emeraldpay.dshackle.upstream.RateLimitWait
 import io.emeraldpay.dshackle.upstream.UpstreamGate
 import io.emeraldpay.dshackle.upstream.UpstreamRateLimiter
 import io.emeraldpay.dshackle.upstream.ethereum.rpc.RpcException
 import io.emeraldpay.dshackle.upstream.rpcclient.ListParams
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.time.Duration
 
@@ -19,6 +22,13 @@ import java.time.Duration
  * The synthetic null for "all upstreams are behind" is given only when every upstream was really checked.
  */
 class NoResponseNullTest {
+
+    // these check a single round, without the wait for the next window
+    @BeforeEach
+    fun noWait() = RateLimitWait.configure(Duration.ZERO, null)
+
+    @AfterEach
+    fun resetWait() = RateLimitWait.reset()
 
     private val ups = RateLimitTestUpstreams()
     private val request = ChainRequest("eth_getBlockByNumber", ListParams("0x64", false))
