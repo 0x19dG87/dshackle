@@ -41,7 +41,9 @@ object UpstreamMetrics {
         if (!Global.metricsExtended) return
         val key = "$chain:$upstream:$method:${errorCode ?: "unknown"}"
         failureCounters.computeIfAbsent(key) {
-            Counter.builder("upstream.rpc.fail")
+            // not upstream.rpc.fail: Prometheus takes one set of tag keys per name, and the HTTP connections
+            // register that one without method and error code
+            Counter.builder("upstream.call.fail")
                 .description("Number of upstream RPC failures by method and error code")
                 .tags(
                     "chain",

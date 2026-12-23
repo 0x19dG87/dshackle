@@ -322,8 +322,6 @@ The *When* column says what turns a metric on:
 | `upstream`, `chain`
 | always
 | Calls through an HTTP connection that ended with an exception: connection error, timeout, bad HTTP status. Answers with a JSON-RPC error are not counted.
-With _extended_ the code also counts failed calls by `method` and `error_code` under this name, but Prometheus accepts only one set of tag keys per name,
-so that variant is dropped from the Prometheus output.
 
 | `upstream.ws.conn`
 | timer, histogram
@@ -348,6 +346,12 @@ so that variant is dropped from the Prometheus output.
 | `upstream`, `chain`
 | always
 | Failed calls to a Dshackle/gRPC upstream.
+
+| `upstream.call.fail`
+| counter
+| `chain`, `upstream`, `method`, `error_code`
+| extended
+| Client calls an upstream failed, by method and JSON-RPC error code (`unknown` when there is none).
 
 | `upstream.selected`
 | counter
