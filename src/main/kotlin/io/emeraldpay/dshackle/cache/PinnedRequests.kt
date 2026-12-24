@@ -2,7 +2,6 @@ package io.emeraldpay.dshackle.cache
 
 import com.fasterxml.jackson.databind.SerializationFeature
 import io.emeraldpay.dshackle.Chain
-import io.emeraldpay.dshackle.Defaults
 import io.emeraldpay.dshackle.Global
 import io.emeraldpay.dshackle.reader.RequestReader
 import io.emeraldpay.dshackle.upstream.rpcclient.CallParams
@@ -27,13 +26,16 @@ import java.util.concurrent.ConcurrentHashMap
 class PinnedRequests(
     private val chain: Chain,
     private val ttl: Duration = DEFAULT_TTL,
-    private val redisTimeout: Duration = Defaults.timeoutInternal,
+    // a local Redis answers in milliseconds; a slow one must not hold the request
+    private val redisTimeout: Duration = REDIS_TIMEOUT,
 ) {
 
     companion object {
         private val log = LoggerFactory.getLogger(PinnedRequests::class.java)
 
         val DEFAULT_TTL: Duration = Duration.ofMinutes(10)
+
+        val REDIS_TIMEOUT: Duration = Duration.ofMillis(500)
 
         // a bigger answer would crowd out everything else in Redis
         const val MAX_VALUE_BYTES = 8 * 1024 * 1024
