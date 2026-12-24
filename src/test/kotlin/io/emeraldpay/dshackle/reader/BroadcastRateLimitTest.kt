@@ -44,9 +44,7 @@ class BroadcastRateLimitTest {
     fun setup() {
         RateLimitWait.configure(Duration.ofSeconds(5), null)
         RateLimitWait.scheduler = vts
-        RateLimitWait.wallClock = { vts.now(TimeUnit.MILLISECONDS) }
         RateLimitWait.monotonicNanos = { vts.now(TimeUnit.NANOSECONDS) }
-        RateLimitWait.jitter = { 50 }
         vts.advanceTimeBy(Duration.ofMillis(start))
     }
 
@@ -61,11 +59,12 @@ class BroadcastRateLimitTest {
         RateLimitWait.reset()
     }
 
-    private fun limiter(max: Int) = UpstreamRateLimiter(max) { vts.now(TimeUnit.MILLISECONDS) }
+    private fun limiter(max: Int) = UpstreamRateLimiter(max) { vts.now(TimeUnit.NANOSECONDS) }
 
     private fun full() = limiter(1).also { it.tryAcquire() }
 
-    private fun frozenFull() = UpstreamRateLimiter(1) { 1_000L }.also { it.tryAcquire() }
+    // the next free permit is 6s away, after the time limit
+    private fun frozenFull() = limiter(1).also { l -> repeat(6) { l.reserve(Long.MAX_VALUE) } }
 
     private class Outcome {
         val value = AtomicReference<RequestReader.Result?>()
@@ -114,12 +113,12 @@ class BroadcastRateLimitTest {
     }
 
     @Test
-    fun `all full waits for the next window`() {
+    fun `all full waits for the next free permit`() {
         val o = read(ups.upstream("a", limiter = full()), ups.upstream("b", limiter = full()))
         assertTrue(!o.done)
         assertTrue(ups.calls.isEmpty())
         advance(1_000)
-        assertEquals(11_050L, o.doneAt.get())
+        assertEquals(start + 1_000, o.doneAt.get())
         assertTrue(o.value.get() != null)
         assertEquals(setOf("a", "b"), ups.calls.toSet())
         assertEquals(2, ups.calls.size)
@@ -167,11 +166,9 @@ class BroadcastRateLimitTest {
     }
 
     @Test
-    fun `busy error when nothing could be sent in time`() {
+    fun `busy error at once when nothing can be sent in time`() {
         val o = read(ups.upstream("a", limiter = frozenFull()))
-        advance(4_900)
-        assertTrue(!o.done)
-        advance(200)
+        assertEquals(start, o.doneAt.get())
         val err = o.error.get() as RpcException
         assertEquals("No response for method eth_sendRawTransaction: all upstreams busy, retry later", err.rpcMessage)
         assertTrue(ups.calls.isEmpty())
@@ -249,7 +246,9 @@ class BroadcastRateLimitTest {
         advance(5_000)
 
         assertTrue((calls + broadcasts).all { it.value.get() != null }, "failed: ${(calls + broadcasts).map { it.error.get()?.message }}")
-        sent.forEach { (key, n) -> assertTrue(n.get() <= 5, "$key got ${n.get()}") }
+        // after the second's budget at once, permits go at the even rate
+        val first = start / 1000
+        sent.forEach { (key, n) -> assertTrue(n.get() <= if (key.second == first) 10 else 5, "$key got ${n.get()}") }
         // 20 calls and 5 broadcasts to 3 upstreams each
         assertEquals(35, ups.calls.size)
     }
@@ -268,5 +267,47 @@ class BroadcastRateLimitTest {
         assertTrue(o.value.get() != null)
         advance(5_000)
         assertEquals(listOf("a"), ups.calls.toList())
+    }
+
+    private fun queued(max: Int, reserved: Int) = limiter(max).also { l -> repeat(reserved) { l.reserve(Long.MAX_VALUE) } }
+
+    @Test
+    fun `providers short of a permit each get the call when their own permit is free`() {
+        val sentAt = ConcurrentHashMap<String, Long>()
+        fun knobs(id: String) = RateLimitTestUpstreams.Knobs(
+            answer = {
+                sentAt[id] = vts.now(TimeUnit.MILLISECONDS)
+                Mono.just(ChainResponse("\"0x1\"".toByteArray(), null))
+            },
+        )
+        // a's next permit is 1s away, b's 2s
+        val o = read(ups.upstream("a", limiter = queued(1, 1), knobs = knobs("a")), ups.upstream("b", limiter = queued(1, 2), knobs = knobs("b")))
+        advance(3_000)
+        assertEquals(start + 1_000, o.doneAt.get())
+        assertEquals(mapOf("a" to start + 1_000, "b" to start + 2_000), sentAt.toMap())
+    }
+
+    @Test
+    fun `provider paused during the wait gets nothing and its permit back`() {
+        val g = UpstreamGate("b", null, null)
+        val bl = queued(1, 2)
+        val o = read(ups.upstream("a", limiter = queued(1, 1)), ups.upstream("b", limiter = bl, gate = g))
+        g.onHttpStatus(429, "60")
+        advance(3_000)
+        assertTrue(o.value.get() != null)
+        assertEquals(listOf("a"), ups.calls.toList())
+        // b's reserved permit was given back: its next free one is as before the reservation
+        assertEquals(0L, bl.nextFree())
+    }
+
+    @Test
+    fun `fallback waits only when no main provider gets a permit in time`() {
+        val o = read(
+            ups.upstream("main", limiter = queued(1, 1)),
+            ups.upstream("fb", UpstreamRole.FALLBACK, limiter = queued(1, 1)),
+        )
+        advance(3_000)
+        assertTrue(o.value.get() != null)
+        assertEquals(listOf("main"), ups.calls.toList())
     }
 }

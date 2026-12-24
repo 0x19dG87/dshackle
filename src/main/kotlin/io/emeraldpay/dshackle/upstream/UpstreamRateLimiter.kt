@@ -1,46 +1,72 @@
 package io.emeraldpay.dshackle.upstream
 
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
+/**
+ * Permits spaced evenly: one every `1s / maxRps`, with up to one second's budget at once after the upstream was idle
+ * (GCRA, a token bucket kept as one time). A request short of a permit can reserve the next free one and wait
+ * just until then, so waiting requests go one by one at the upstream's rate, not all at the start of a second.
+ *
+ * At most `maxRps` permits are given in a second after an idle time, and `maxRps` a second under a steady load.
+ */
 class UpstreamRateLimiter(
     private val maxRps: Int,
-    private val clock: () -> Long = System::currentTimeMillis,
+    // monotonic nanoseconds
+    private val clock: () -> Long = System::nanoTime,
 ) {
 
-    // Packs (epochSecond << 32 | count) into a single AtomicLong for lock-free CAS updates.
-    // epochSecond fits in 32 unsigned bits until year 2106.
-    private val state = AtomicLong(0L)
+    private val interval = TimeUnit.SECONDS.toNanos(1) / maxRps
 
-    fun tryAcquire(): Boolean {
-        val nowSec = clock() / 1000
+    // how far ahead a permit may be given: one second's budget, less the permit itself
+    private val burst = TimeUnit.SECONDS.toNanos(1) - interval
+
+    // the time at which the permits given so far would be used up at the even rate; never before "now"
+    private val tat = AtomicLong(Long.MIN_VALUE)
+
+    fun tryAcquire(): Boolean = reserve(0) != null
+
+    /**
+     * Takes the next free permit if it's free within [maxDelayNanos].
+     *
+     * @return nanoseconds until the permit can be used, 0 when it can be used now; null if none is free in time
+     */
+    fun reserve(maxDelayNanos: Long): Long? {
         while (true) {
-            val current = state.get()
-            val windowSec = current ushr 32
-            val count = current and 0xFFFFFFFFL
-            if (windowSec != nowSec) {
-                // New second: reset window and grant this request
-                if (state.compareAndSet(current, (nowSec shl 32) or 1L)) return true
-                // CAS lost — another thread updated concurrently, retry
-            } else if (count < maxRps) {
-                if (state.compareAndSet(current, (windowSec shl 32) or (count + 1L))) return true
-            } else {
-                return false
+            val now = clock()
+            val current = tat.get()
+            val next = maxOf(current, now) + interval
+            val delay = maxOf(0L, next - now - burst - interval)
+            if (delay > maxDelayNanos) {
+                return null
+            }
+            if (tat.compareAndSet(current, next)) {
+                return delay
             }
         }
     }
 
     /**
-     * Gives back a permit taken for a call that was not sent. Only a permit of the current window
-     * can be given back: once the window has moved on, the old one no longer counts.
+     * Nanoseconds until a permit is free, 0 when one is free now.
+     */
+    fun nextFree(): Long {
+        val now = clock()
+        return maxOf(0L, maxOf(tat.get(), now) - now - burst)
+    }
+
+    /**
+     * Gives back a permit taken or reserved for a call that was not sent. A permit of the past no longer counts.
      */
     fun release() {
-        val nowSec = clock() / 1000
         while (true) {
-            val current = state.get()
-            val windowSec = current ushr 32
-            val count = current and 0xFFFFFFFFL
-            if (windowSec != nowSec || count == 0L) return
-            if (state.compareAndSet(current, (windowSec shl 32) or (count - 1L))) return
+            val now = clock()
+            val current = tat.get()
+            if (current <= now) {
+                return
+            }
+            if (tat.compareAndSet(current, maxOf(current - interval, now))) {
+                return
+            }
         }
     }
 
@@ -48,13 +74,7 @@ class UpstreamRateLimiter(
         fun create(maxRps: Int?): UpstreamRateLimiter? =
             if (maxRps != null && maxRps > 0) UpstreamRateLimiter(maxRps) else null
 
-        /**
-         * Takes the per-second permits a call to the upstream needs now: the one for its status (syncing, lagging)
-         * and the general one. Either both are taken or none.
-         *
-         * @return the limiters a permit was taken from, to give back if the call is not sent; null if one is missing
-         */
-        fun acquire(up: Upstream): List<UpstreamRateLimiter>? {
+        private fun limiters(up: Upstream): List<UpstreamRateLimiter> {
             val status = up.getStatus()
             val statusLimiter = if (status == UpstreamAvailability.SYNCING) {
                 up.getSyncRateLimiter()
@@ -63,15 +83,47 @@ class UpstreamRateLimiter(
             } else {
                 null
             }
-            if (statusLimiter != null && !statusLimiter.tryAcquire()) {
-                return null
-            }
-            val limiter = up.getRateLimiter()
-            if (limiter != null && !limiter.tryAcquire()) {
-                statusLimiter?.release()
-                return null
-            }
-            return listOfNotNull(statusLimiter, limiter)
+            return listOfNotNull(statusLimiter, up.getRateLimiter())
         }
+
+        /**
+         * Takes the permits a call to the upstream needs now: the one for its status (syncing, lagging)
+         * and the general one. Either both are taken or none.
+         *
+         * @return the limiters a permit was taken from, to give back if the call is not sent; null if one is missing
+         */
+        fun acquire(up: Upstream): List<UpstreamRateLimiter>? = reserve(up, 0)?.limiters
+
+        /**
+         * Nanoseconds until the upstream has the permits a call needs.
+         */
+        fun nextFree(up: Upstream): Long = limiters(up).maxOfOrNull { it.nextFree() } ?: 0L
+
+        /**
+         * Reserves the permits a call to the upstream needs, if they are free within [maxDelayNanos].
+         * Either all are reserved or none.
+         */
+        fun reserve(up: Upstream, maxDelayNanos: Long): Reservation? {
+            val all = limiters(up)
+            val taken = ArrayList<UpstreamRateLimiter>(all.size)
+            var delay = 0L
+            for (limiter in all) {
+                val d = limiter.reserve(maxDelayNanos)
+                if (d == null) {
+                    taken.forEach { it.release() }
+                    return null
+                }
+                taken.add(limiter)
+                delay = maxOf(delay, d)
+            }
+            return Reservation(taken, delay)
+        }
+    }
+
+    /**
+     * Permits reserved for one call, usable after [delayNanos].
+     */
+    class Reservation(val limiters: List<UpstreamRateLimiter>, val delayNanos: Long) {
+        fun release() = limiters.forEach { it.release() }
     }
 }

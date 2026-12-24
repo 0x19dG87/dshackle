@@ -31,12 +31,27 @@ class UpstreamGateTest {
 
     @Test
     fun `internal calls take a rate permit, routed calls don't`() {
-        val gate = UpstreamGate("up", UpstreamRateLimiter(2), null, TestClock())
+        RateLimitWait.configure(java.time.Duration.ZERO, null)
+        try {
+            val gate = UpstreamGate("up", UpstreamRateLimiter(2) { 0L }, null, TestClock())
+
+            // a second's budget, then up to a second ahead of the even rate
+            repeat(4) { assertNull(gate.acquire(routed = false), "call $it") }
+            assertNotNull(gate.acquire(routed = false))
+            assertNull(gate.acquire(routed = true))
+        } finally {
+            RateLimitWait.reset()
+        }
+    }
+
+    @Test
+    fun `internal calls get a permit while requests wait for reserved ones`() {
+        val limiter = UpstreamRateLimiter(10) { 0L }
+        val gate = UpstreamGate("up", limiter, null, TestClock())
+        // a second's budget used and the 5s the waiting requests may reserve
+        repeat(60) { limiter.reserve(Long.MAX_VALUE) }
 
         assertNull(gate.acquire(routed = false))
-        assertNull(gate.acquire(routed = false))
-        assertNotNull(gate.acquire(routed = false))
-        assertNull(gate.acquire(routed = true))
     }
 
     @Test

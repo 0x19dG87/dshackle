@@ -388,13 +388,13 @@ The *When* column says what turns a metric on:
 | counter
 | `chain`
 | always
-| Requests that waited for a rate-limit window, see <<04-upstream-config.adoc#rate-limit-wait,rate limit wait>>.
+| Requests that waited for a free rate-limit permit, see <<04-upstream-config.adoc#rate-limit-wait,rate limit wait>>.
 
 | `select.wait.expired`
 | counter
 | `chain`
 | always
-| Requests that gave up after waiting `rate-limit-wait`.
+| Requests that gave up: the next free rate-limit permit is later than `rate-limit-wait` allows.
 
 | `select.wait.rejected`
 | counter

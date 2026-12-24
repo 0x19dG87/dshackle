@@ -250,7 +250,9 @@ You can specify this modes through `connector-mode` parameter in connection conf
 === Rate Limiting
 
 Dshackle supports three independent, optional rate-limit fields on the `rpc` block.
-All three count calls in fixed windows of one wall-clock second and skip the upstream (routing to the next available one) when the budget is exhausted.
+All three space the calls evenly: a limit of 50 gives one permit every 20 ms. After an idle time up to one second's budget goes at once,
+so a short burst is not delayed. When no permit is free the upstream is skipped (routing to the next available one).
+A provider sees at most the limit per second under a steady load, and up to twice the limit in the one second right after an idle time.
 `rate-limit` also covers Dshackle's own calls to the upstream, see <<rate-limiting-and-cooldown>>; a daily cap is set with `daily-limit`.
 
 [cols="1,3"]
@@ -284,27 +286,29 @@ upstreams:
 ----
 
 * All fields are optional. Omitting a field (or setting it to `0` / negative) means unlimited for that state.
-* If _all_ upstreams a request could use are rate-limited, the request waits for the next second, see <<rate-limit-wait>>.
+* If _all_ upstreams a request could use are rate-limited, the request waits for the next free permit, see <<rate-limit-wait>>.
 * `sync-rate-limit` and `lagging-rate-limit` are mutually exclusive at runtime — only the one matching the current upstream status is evaluated.
 * A permit is taken only for a call that is sent: an upstream skipped for another reason (height, method, labels, already tried) keeps it.
 
 [#rate-limit-wait]
 ==== Waiting for a free permit
 
-When every upstream that could serve a request has used its `rate-limit` (or `sync-rate-limit`, `lagging-rate-limit`) for the current second,
-the request waits for the next second and tries again, instead of failing at once.
-A burst above the capacity of the upstreams is spread over the next seconds.
+When no upstream that could serve a request has a free `rate-limit` (or `sync-rate-limit`, `lagging-rate-limit`) permit,
+the request reserves the next free permit of the upstream that has one first, and waits just until then instead of failing at once.
+Waiting requests go one by one at the rate of the upstreams, in the order they came: a burst above their capacity is spread evenly.
 
 * Any upstream with a free permit is used at once, fallback included. The request waits only when none is left.
 * It waits only for upstreams skipped for a rate limit alone. Upstreams that are paused, out of `daily-limit`, behind, or without the method
 or labels never make a request wait.
-* After each wait everything is checked again: pauses, status, height. Upstreams already called are not called again before the others.
-* Waiting requests wake spread over the first 100 ms of the second.
+* After the wait the upstream is checked again: if it was paused or fell behind meanwhile, its permit is given back and the others are checked.
+Upstreams already called are not called again before the others.
 * The limit is for the total time spent waiting by one request, the time of the calls to upstreams doesn't count.
-* When the limit runs out, the client gets `-32002` with `No response for method <method>: all upstreams busy, retry later`,
-or the error of an upstream that was called and failed. It's never a `null` answer.
-* Internal calls (head polling, validation) never wait.
-* There is no queue: a new request can take a permit before a waiting one.
+* When the next free permit is later than the request can still wait, it fails at once: the client gets `-32002` with
+`No response for method <method>: all upstreams busy, retry later`, or the error of an upstream that was called and failed.
+It's never a `null` answer.
+* Internal calls (head polling, validation) never wait. They take a permit ahead of the ones reserved by waiting requests,
+so a queue of waiting requests can't stop the head polling. Each pushes the waiting requests back by one interval.
+* A reserved permit is not given to a new request: new requests come after the waiting ones.
 
 The settings are in the `cluster` section:
 
@@ -338,7 +342,8 @@ Metrics, with a `chain` tag: `select.wait.requests` (requests that waited), `sel
 
 Every call to an upstream passes the same gate, both client requests and Dshackle's own calls (head polling, validation, detection).
 
-* `rate-limit` applies to the internal calls too: when the 1-second budget is used, an internal call is skipped instead of sent.
+* `rate-limit` applies to the internal calls too: they count like any call, and go ahead of requests waiting for a permit.
+An internal call is skipped instead of sent only when internal calls alone are over the rate.
 * `daily-limit` (on the `rpc` block) caps the calls per UTC day. Internal calls stop at 80% of it, the rest is kept for client requests.
 * After a rate-limit answer (HTTP 429 or 402, or an error such as "rate limit", "too many requests", "quota") the upstream is paused:
 for the `Retry-After` time when the upstream sends it, else 5 seconds, doubled after each failure up to 10 minutes.
@@ -360,7 +365,8 @@ Auth errors never pause the group, they belong to one key.
 Keys of one provider reach the same nodes. A provider whose keys are all paused doesn't get it.
 * Each provider (and each upstream without a `provider` label) gets it at most once.
 * The client gets the answer of the first upstream that accepted the transaction. The other calls finish in background.
-* A broadcast takes a `rate-limit` permit like any other call. When no upstream has one, it waits for the next second, see <<rate-limit-wait>>.
+* A broadcast takes a `rate-limit` permit like any other call. For each provider without a free one, it reserves the next free permit
+and sends when it's free, see <<rate-limit-wait>>.
 Upstreams that were short of a permit get the transaction later in background, within `rate-limit-wait`, also after the client has its answer.
 * If the client leaves before anything was sent, nothing is sent.
 

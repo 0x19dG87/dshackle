@@ -37,6 +37,8 @@ class UpstreamGate(
 
         const val ROUTED = "dshackle.gate.routed"
         const val CODE_GATE_CLOSED = -32090
+
+        private val INTERNAL_AHEAD_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(1)
         const val BACKGROUND_SHARE = 0.8
 
         private val RATE_LIMIT_BASE = Duration.ofSeconds(5)
@@ -104,7 +106,9 @@ class UpstreamGate(
                 return "paused after ${pauseKind.get()} error, trial call in flight"
             }
         }
-        if (!routed && rateLimiter != null && !rateLimiter.tryAcquire()) {
+        // an internal call goes ahead of the permits reserved by waiting requests, so they can't starve
+        // the head polling and validation; it's refused only past them, when internal calls alone exceed the rate
+        if (!routed && rateLimiter != null && rateLimiter.reserve(RateLimitWait.limit.toNanos() + INTERNAL_AHEAD_NANOS) == null) {
             releaseTrial(until)
             return "rate limit reached"
         }

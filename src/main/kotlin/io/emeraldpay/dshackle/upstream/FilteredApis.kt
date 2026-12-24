@@ -31,6 +31,7 @@ import java.time.Duration
 import java.util.EnumMap
 import java.util.Optional
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.Lock
 import java.util.concurrent.locks.ReentrantLock
@@ -150,6 +151,9 @@ class FilteredApis(
     // Upstreams found without a free permit in this round to skip them silently on retries
     private val rateLimitedUpstreams: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    // Of those, the ones never called: a permit is reserved on one of them for the end of a wait
+    private val waitFor: MutableList<Upstream> = java.util.Collections.synchronizedList(ArrayList())
+
     // Permits taken for the upstreams emitted, to give back when the call is not sent
     private val permits = ConcurrentHashMap<String, List<UpstreamRateLimiter>>()
 
@@ -208,7 +212,7 @@ class FilteredApis(
     override fun subscribe(subscriber: Subscriber<in Upstream>) {
         startRound()
         // one control signal asks for one upstream; the candidates are checked one by one until one fits,
-        // and when the only ones left are short of a permit the next round starts in the next window
+        // and when the only ones left are short of a permit the request waits for the next free one
         control.asFlux()
             .concatMap { next() }
             .takeWhile { it.isPresent }
@@ -248,19 +252,50 @@ class FilteredApis(
                 }
             }
         }
-        val delay = if (rateLimited) wait.next() else null
-        if (delay == null) {
+        val budget = if (rateLimited) wait.start() else null
+        val reserved = budget?.let { reserve(it) }
+        if (budget == null) {
+            Flux.just(Optional.empty())
+        } else if (reserved == null) {
+            wait.giveUp()
             Flux.just(Optional.empty())
         } else {
-            Mono.delay(delay, RateLimitWait.scheduler)
-                // before the next round, which may start the next wait
+            val (up, reservation) = reserved
+            // given back once, unless the call is made with it
+            val settled = AtomicBoolean(false)
+            val drop = { if (settled.compareAndSet(false, true)) reservation.release() }
+            Mono.delay(Duration.ofNanos(reservation.delayNanos), RateLimitWait.scheduler)
                 .doOnNext { wait.woke() }
                 .doOnCancel { wait.woke() }
                 .flatMapMany {
                     startRound()
-                    next()
+                    // it may have been paused or fallen behind during the wait
+                    if (up.getGate()?.isOpen() != false && internalMatcher.matchesWithCause(up).matched()) {
+                        settled.set(true)
+                        triedUpstreams.add(up.getId())
+                        if (reservation.limiters.isNotEmpty()) {
+                            permits[up.getId()] = reservation.limiters
+                        }
+                        Flux.just(Optional.of(up))
+                    } else {
+                        drop()
+                        next()
+                    }
                 }
+                .doOnCancel { drop() }
         }
+    }
+
+    /**
+     * Reserves the permits of the upstream whose next one is free first, within the time the request can still wait.
+     */
+    private fun reserve(budget: Long): Pair<Upstream, UpstreamRateLimiter.Reservation>? {
+        val candidates = synchronized(waitFor) { waitFor.toList() }
+            .sortedBy { UpstreamRateLimiter.nextFree(it) }
+        for (up in candidates) {
+            UpstreamRateLimiter.reserve(up, budget)?.let { return up to it }
+        }
+        return null
     }
 
     private fun canWait(): Boolean = rateLimited && wait.canWait()
@@ -277,6 +312,7 @@ class FilteredApis(
             (0 until retries).flatMap { standardWithFallback.sortedBy { up -> up.getStatus().grpcId } }
         cursor = 0
         rateLimitedUpstreams.clear()
+        waitFor.clear()
         rejectedUpstreams.clear()
         rateLimited = false
         paused = false
@@ -330,6 +366,7 @@ class FilteredApis(
             // in every window, a retry costs more permits than it is worth when they are scarce
             if (upstreamId !in triedUpstreams) {
                 rateLimited = true
+                waitFor.add(up)
             }
             if (shouldLogRateLimit(upstreamId)) {
                 log.debug("Upstream [$upstreamId] is rate-limited, skipping")

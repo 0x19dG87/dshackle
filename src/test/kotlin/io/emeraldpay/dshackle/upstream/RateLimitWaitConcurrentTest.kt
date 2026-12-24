@@ -28,12 +28,12 @@ class RateLimitWaitConcurrentTest {
     @Test
     fun `concurrent burst keeps every upstream within its limit`() {
         val ups = RateLimitTestUpstreams()
-        val sent = ConcurrentHashMap<Pair<String, Long>, AtomicInteger>()
+        val sent = ConcurrentHashMap<String, MutableList<Long>>()
         val upstreams = (0 until 3).map { i ->
             val id = "u$i"
             val knobs = RateLimitTestUpstreams.Knobs(
                 answer = {
-                    sent.computeIfAbsent(id to System.currentTimeMillis() / 1000) { AtomicInteger() }.incrementAndGet()
+                    sent.computeIfAbsent(id) { java.util.Collections.synchronizedList(ArrayList()) }.add(System.nanoTime())
                     Mono.just(ChainResponse("\"0x1\"".toByteArray(), null))
                 },
             )
@@ -68,9 +68,21 @@ class RateLimitWaitConcurrentTest {
             pool.shutdownNow()
         }
 
-        // 15/s in all: 40 requests need 3 windows, well inside the 5s limit
+        // 15/s in all: 40 requests need under 2s, well inside the 5s limit
         assertEquals(requests, ok.get(), "failed: $failed")
-        sent.forEach { (key, n) -> assertTrue(n.get() <= 5, "$key got ${n.get()}") }
+        sent.forEach { (id, times) ->
+            val sorted = times.sorted()
+            // a second's budget at once, then one every 200ms: 5 + 4 in any second, 1 more for the timing slack
+            sorted.forEachIndexed { i, t ->
+                val inSecond = sorted.subList(i, sorted.size).count { it - t < 1_000_000_000L }
+                assertTrue(inSecond <= 10, "$id got $inSecond in a second")
+            }
+            // and the even rate after the first second's budget
+            if (sorted.size > 5) {
+                val spread = sorted.last() - sorted[4]
+                assertTrue(spread >= (sorted.size - 6) * 180_000_000L, "$id: ${sorted.size} calls in ${spread / 1_000_000}ms")
+            }
+        }
         assertEquals(0, RateLimitWait.waiting(Chain.ETHEREUM__MAINNET))
     }
 }

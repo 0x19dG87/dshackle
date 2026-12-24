@@ -20,6 +20,7 @@ import org.slf4j.LoggerFactory
 import reactor.core.publisher.Flux
 import reactor.core.publisher.Mono
 import reactor.core.publisher.Sinks
+import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -97,8 +98,8 @@ class BroadcastReader(
 
     /**
      * The sends of one request. Each provider (or upstream without a provider label) gets the call at most once.
-     * A round sends to every provider that has an open key with a free permit; the providers short of a permit
-     * get it in a later round, after a wait for the next window, also when the caller already has its answer.
+     * A round sends to every provider that has an open key with a free permit; for each provider short of a permit
+     * the next free one is reserved and the call goes when it's free, also when the caller already has its answer.
      */
     private inner class Send(
         private val key: ChainRequest,
@@ -116,9 +117,13 @@ class BroadcastReader(
         @Volatile
         var paused = false
 
+        // providers that had open keys but no free permit in the last round
+        private val short: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
         fun round(): Flux<BroadcastResponse> = Flux.defer {
             rateLimited = false
             paused = false
+            short.clear()
             var wave = pick(main)
             if (wave.isEmpty() && !quorum.isResolved()) {
                 wave = pick(fallback)
@@ -143,16 +148,62 @@ class BroadcastReader(
             } else {
                 true
             }
-            val delay = if (rateLimited && pending) wait.next() else null
-            return if (delay == null) {
-                Flux.empty()
-            } else {
-                Mono.delay(delay, RateLimitWait.scheduler)
-                    .doOnNext { wait.woke() }
-                    .doOnCancel { wait.woke() }
-                    .flatMapMany { round() }
+            if (!rateLimited || !pending) {
+                return Flux.empty()
             }
+            val budget = wait.start() ?: return Flux.empty()
+            // as in a round: the fallback only when none of the main ones can get it in time
+            var reserved = reserveIn(main, budget)
+            if (reserved.isEmpty() && !quorum.isResolved()) {
+                reserved = reserveIn(fallback, budget)
+            }
+            if (reserved.isEmpty()) {
+                wait.giveUp()
+                return Flux.empty()
+            }
+            reserved.forEach { sent.add(it.first) }
+            // the wait is over when the last reserved permit is free
+            val waiting = AtomicInteger(reserved.size)
+            val sends = Flux.fromIterable(reserved).flatMap { (group, up, reservation) ->
+                val settled = java.util.concurrent.atomic.AtomicBoolean(false)
+                Mono.delay(Duration.ofNanos(reservation.delayNanos), RateLimitWait.scheduler)
+                    .doOnNext {
+                        if (waiting.decrementAndGet() == 0) wait.woke()
+                    }
+                    .flatMapMany {
+                        settled.set(true)
+                        if (up.getGate()?.isOpen() != false) {
+                            targets.incrementAndGet()
+                            permits[up.getId()] = reservation.limiters
+                            execute(key, up)
+                        } else {
+                            // paused during the wait: a later round may find another key of the provider
+                            reservation.release()
+                            sent.remove(group)
+                            Mono.empty()
+                        }
+                    }
+                    .doOnCancel {
+                        wait.woke()
+                        if (settled.compareAndSet(false, true)) reservation.release()
+                    }
+            }
+            return Flux.concat(
+                sends,
+                Flux.defer {
+                    // a read (as for the max nonce) with its answer sends nothing more
+                    if (quorum.isResolved() && quorum !is BroadcastQuorum) Flux.empty() else round()
+                },
+            )
         }
+
+        // the next free permit of each group short of one, if free within the budget
+        private fun reserveIn(groups: Map<String, List<Upstream>>, budget: Long): List<Triple<String, Upstream, UpstreamRateLimiter.Reservation>> =
+            groups.filterKeys { it in short && it !in sent }.mapNotNull { (group, keys) ->
+                keys.filter { it.getGate()?.isOpen() != false }
+                    .sortedBy { UpstreamRateLimiter.nextFree(it) }
+                    .firstNotNullOfOrNull { up -> UpstreamRateLimiter.reserve(up, budget)?.let { Triple(group, up, it) } }
+            }
 
         private fun pick(groups: Map<String, List<Upstream>>): List<Upstream> =
             groups.filterKeys { it !in sent }.mapNotNull { (group, keys) ->
@@ -167,6 +218,7 @@ class BroadcastReader(
                 }
                 if (picked == null) {
                     rateLimited = true
+                    short.add(group)
                 } else {
                     sent.add(group)
                     targets.incrementAndGet()

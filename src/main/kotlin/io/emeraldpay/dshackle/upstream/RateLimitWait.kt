@@ -10,13 +10,12 @@ import reactor.core.scheduler.Scheduler
 import reactor.core.scheduler.Schedulers
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * When a request finds every upstream it could use without a free per-second permit, it waits for the next
- * one-second window instead of failing, for at most [limit] in total.
+ * When a request finds every upstream it could use without a free permit, it reserves the next free one
+ * and waits until then instead of failing, for at most [limit] in total.
  */
 object RateLimitWait {
 
@@ -26,9 +25,6 @@ object RateLimitWait {
     // its request state and the client connection
     const val DEFAULT_MAX_WAITING = 1000
 
-    // waiting requests wake spread over this time after the window starts, not all at once
-    private const val JITTER_MS = 100L
-
     @Volatile
     var limit: Duration = DEFAULT_LIMIT
         private set
@@ -37,20 +33,13 @@ object RateLimitWait {
     var maxWaiting: Int = DEFAULT_MAX_WAITING
         private set
 
-    // the timer and the clocks are replaced only by tests
+    // the timer and the clock are replaced only by tests
     @Volatile
     var scheduler: Scheduler = Schedulers.parallel()
-
-    // the rate limiter windows follow wall-clock seconds
-    @Volatile
-    var wallClock: () -> Long = System::currentTimeMillis
 
     // the limit on the total wait is kept with a monotonic clock, a wall-clock step can't stretch it
     @Volatile
     var monotonicNanos: () -> Long = System::nanoTime
-
-    @Volatile
-    var jitter: () -> Long = { ThreadLocalRandom.current().nextLong(JITTER_MS + 1) }
 
     private val monitoring = ConcurrentHashMap<Chain, Monitoring>()
 
@@ -62,9 +51,7 @@ object RateLimitWait {
     fun reset() {
         configure(null, null)
         scheduler = Schedulers.parallel()
-        wallClock = System::currentTimeMillis
         monotonicNanos = System::nanoTime
-        jitter = { ThreadLocalRandom.current().nextLong(JITTER_MS + 1) }
     }
 
     fun waiting(chain: Chain): Int = monitoring(chain).active.get()
@@ -83,9 +70,11 @@ object RateLimitWait {
         fun canWait(): Boolean = !expired && waited < limit.toNanos()
 
         /**
-         * @return how long to wait before the next try, or null when the request can't wait any longer
+         * Starts a wait, before a permit is reserved for its end.
+         *
+         * @return the nanoseconds the request can still wait, or null when it can't wait any longer
          */
-        fun next(): Duration? {
+        fun start(): Long? {
             val limitNanos = limit.toNanos()
             if (limitNanos <= 0 || expired) {
                 return null
@@ -106,12 +95,20 @@ object RateLimitWait {
                 m.requests.increment()
             }
             waitStart = monotonicNanos()
-            val untilNextWindow = 1000 - Math.floorMod(wallClock(), 1000L) + jitter()
-            return Duration.ofNanos(minOf(TimeUnit.MILLISECONDS.toNanos(untilNextWindow), remaining))
+            return remaining
         }
 
         /**
-         * The wait that [next] allowed is over, or was cancelled.
+         * The wait that [start] began can't get a permit in time: the next free one is later than the request can wait.
+         */
+        fun giveUp() {
+            woke()
+            expired = true
+            monitoring(chain).expired.increment()
+        }
+
+        /**
+         * The wait that [start] began is over, or was cancelled.
          */
         fun woke() {
             val start = waitStart ?: return
@@ -134,25 +131,25 @@ object RateLimitWait {
         val active = AtomicInteger(0)
 
         val requests: Counter = Counter.builder("select.wait.requests")
-            .description("Requests that waited for a rate limit window")
+            .description("Requests that waited for a free rate limit permit")
             .tags(tags)
             .register(Metrics.globalRegistry)
         val expired: Counter = Counter.builder("select.wait.expired")
-            .description("Requests that waited for a rate limit window until the time limit and gave up")
+            .description("Requests that gave up waiting: the next free rate limit permit is later than the time limit")
             .tags(tags)
             .register(Metrics.globalRegistry)
         val rejected: Counter = Counter.builder("select.wait.rejected")
-            .description("Requests that could not wait for a rate limit window because too many were waiting")
+            .description("Requests that could not wait for a free rate limit permit because too many were waiting")
             .tags(tags)
             .register(Metrics.globalRegistry)
         val duration: Timer = Timer.builder("select.wait.duration")
-            .description("Time a request spent from its first wait for a rate limit window to its end")
+            .description("Time a request spent waiting for free rate limit permits")
             .tags(tags)
             .register(Metrics.globalRegistry)
 
         init {
             Gauge.builder("select.wait.active", active) { it.get().toDouble() }
-                .description("Requests waiting for a rate limit window now")
+                .description("Requests waiting for a free rate limit permit now")
                 .tags(tags)
                 .register(Metrics.globalRegistry)
         }

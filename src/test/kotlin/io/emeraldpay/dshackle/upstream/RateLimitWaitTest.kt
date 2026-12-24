@@ -43,9 +43,7 @@ class RateLimitWaitTest {
     fun setup() {
         RateLimitWait.configure(Duration.ofSeconds(5), null)
         RateLimitWait.scheduler = vts
-        RateLimitWait.wallClock = { vts.now(TimeUnit.MILLISECONDS) }
         RateLimitWait.monotonicNanos = { vts.now(TimeUnit.NANOSECONDS) }
-        RateLimitWait.jitter = { 50 }
         // start in the middle of a window
         vts.advanceTimeBy(Duration.ofMillis(10_400))
     }
@@ -59,9 +57,12 @@ class RateLimitWaitTest {
         RateLimitWait.reset()
     }
 
-    private fun limiter(max: Int) = UpstreamRateLimiter(max) { vts.now(TimeUnit.MILLISECONDS) }
+    private fun limiter(max: Int) = UpstreamRateLimiter(max) { vts.now(TimeUnit.NANOSECONDS) }
 
     private fun full(max: Int = 1) = limiter(max).also { l -> repeat(max) { l.tryAcquire() } }
+
+    // permits reserved ahead, so the next free one is that many intervals away
+    private fun queued(max: Int, reserved: Int) = limiter(max).also { l -> repeat(reserved) { l.reserve(Long.MAX_VALUE) } }
 
     private fun gate(id: String, dailyLimit: Long? = null) = UpstreamGate(id, null, dailyLimit, clock)
 
@@ -115,33 +116,54 @@ class RateLimitWaitTest {
     }
 
     @Test
-    fun `all full waits for the next window`() {
+    fun `all full waits for the next free permit`() {
         val o = read(ups.upstream("a", limiter = full()), ups.upstream("b", limiter = full()))
         assertTrue(!o.done)
         assertEquals(1, RateLimitWait.waiting(chain))
 
         advance(1_000)
         o
-        // next window at 11_000, plus 50ms jitter
-        assertEquals(11_050L, o.doneAt.get())
+        // at 1/s the next permit is free 1s after the last one
+        assertEquals(start + 1_000, o.doneAt.get())
         assertTrue(o.value.get() != null)
         assertEquals(1, ups.calls.size)
         assertEquals(0, RateLimitWait.waiting(chain))
     }
 
     @Test
-    fun `fails with busy error after the time limit`() {
-        // the window never moves: as with a wall clock stepped back, only the monotonic limit ends the wait
-        val frozen = UpstreamRateLimiter(1) { 1_000L }.also { it.tryAcquire() }
-        val o = read(ups.upstream("a", limiter = frozen))
-        advance(4_900)
-        assertTrue(!o.done)
-        advance(200)
-        o
+    fun `fails at once with busy error when the next free permit is after the time limit`() {
+        val o = read(ups.upstream("a", limiter = queued(1, 6)))
+        assertEquals(start, o.doneAt.get())
         busy(o)
-        assertTrue(o.doneAt.get()!! - start <= 5_000)
         assertTrue(ups.calls.isEmpty())
         assertEquals(0, RateLimitWait.waiting(chain))
+    }
+
+    @Test
+    fun `waits for a permit free just before the time limit`() {
+        val o = read(ups.upstream("a", limiter = queued(1, 5)))
+        advance(4_900)
+        assertTrue(!o.done)
+        advance(100)
+        assertEquals(start + 5_000, o.doneAt.get())
+        assertTrue(o.value.get() != null)
+    }
+
+    @Test
+    fun `waiting requests go one by one at the upstream rate`() {
+        // 10/s: one permit every 100ms once the second's budget is used
+        val l = full(10)
+        val all = (0 until 5).map { read(ups.upstream("a", limiter = l)) }
+        advance(1_000)
+        assertEquals((1..5).map { start + it * 100L }, all.map { it.doneAt.get() })
+    }
+
+    @Test
+    fun `waiting request takes the upstream free first`() {
+        val o = read(ups.upstream("a", limiter = queued(1, 3)), ups.upstream("b", limiter = queued(1, 2)))
+        advance(5_000)
+        assertEquals(start + 2_000, o.doneAt.get())
+        assertEquals(listOf("b"), ups.calls.toList())
     }
 
     @Test
@@ -205,8 +227,7 @@ class RateLimitWaitTest {
     @Test
     fun `retryable error, time runs out, returns that error`() {
         val a = RateLimitTestUpstreams.Knobs(answer = { Mono.just(ChainResponse.error(-32000, "header not found")) })
-        val frozen = UpstreamRateLimiter(1) { 1_000L }.also { it.tryAcquire() }
-        val o = read(ups.upstream("a", limiter = limiter(50), knobs = a), ups.upstream("b", limiter = frozen))
+        val o = read(ups.upstream("a", limiter = limiter(50), knobs = a), ups.upstream("b", limiter = queued(1, 6)))
         advance(6_000)
         o
         val err = o.error.get() as ChainException
@@ -252,7 +273,7 @@ class RateLimitWaitTest {
         g.onHttpStatus(429, "60")
         advance(1_000)
         o
-        assertEquals(11_050L, o.doneAt.get())
+        assertEquals(start + 1_000, o.doneAt.get())
         assertTrue(o.error.get() != null)
         assertTrue(ups.calls.isEmpty())
     }
@@ -261,12 +282,14 @@ class RateLimitWaitTest {
     fun `cancel during the wait sends nothing`() {
         val l = full()
         val o = read(ups.upstream("a", limiter = l))
+        // its permit is reserved: the next free one is after it
+        assertEquals(2_000_000_000L, l.nextFree())
         o.disposable.dispose()
         assertEquals(0, RateLimitWait.waiting(chain))
+        // and given back
+        assertEquals(1_000_000_000L, l.nextFree())
         advance(2_000)
         assertTrue(ups.calls.isEmpty())
-        // no permit was taken for it in the new window
-        assertTrue(l.tryAcquire())
     }
 
     @Test
@@ -288,23 +311,27 @@ class RateLimitWaitTest {
             answer = { Mono.delay(Duration.ofSeconds(3), vts).map { ChainResponse.error(-32000, "header not found") } },
         )
         val b = RateLimitTestUpstreams.Knobs(answer = { Mono.just(ChainResponse("\"0x2\"".toByteArray(), null)) })
-        val bl = UpstreamRateLimiter(1) { 1_000L }.also { it.tryAcquire() }
-        val o = read(ups.upstream("a", limiter = limiter(5), knobs = a), ups.upstream("b", limiter = bl, knobs = b))
+        // at 10/s with 88 permits reserved, b's next one is free 4.9s after a's answer
+        val o = read(ups.upstream("a", limiter = limiter(5), knobs = a), ups.upstream("b", limiter = queued(10, 88), knobs = b))
         advance(3_000)
         assertTrue(!o.done)
-        // 4.9s of waits after the answer: under the limit, still waiting
-        advance(4_900)
+        // 7.9s since the start, but only 4.9s of it waiting: under the limit
+        advance(4_800)
         assertTrue(!o.done)
-        advance(300)
-        assertTrue(o.done)
+        advance(200)
+        assertEquals("\"0x2\"", String(o.value.get()!!.value))
     }
 
     @Test
-    fun `internal calls never wait`() {
+    fun `internal calls never wait, they go ahead of waiting requests`() {
         val l = full()
+        val waiting = read(ups.upstream("a", limiter = l))
+        assertEquals(1, RateLimitWait.waiting(chain))
         val g = UpstreamGate("a", l, null, clock)
-        assertTrue(g.acquire(routed = false) != null)
-        assertEquals(0, RateLimitWait.waiting(chain))
+        assertNull(g.acquire(routed = false))
+        assertEquals(1, RateLimitWait.waiting(chain))
+        advance(1_000)
+        assertTrue(waiting.value.get() != null)
     }
 
     @Test
@@ -327,7 +354,7 @@ class RateLimitWaitTest {
     }
 
     @Test
-    fun `burst above capacity is spread over the next windows`() {
+    fun `burst above capacity is spread at the upstream rates`() {
         // as arb1: 5 keys at 20/s and 5 at 10/s, 150/s in all
         val sent = java.util.concurrent.ConcurrentHashMap<Pair<String, Long>, java.util.concurrent.atomic.AtomicInteger>()
         val limits = HashMap<String, Int>()
@@ -349,7 +376,13 @@ class RateLimitWaitTest {
 
         assertTrue(all.all { it.value.get() != null }, "failed: ${all.count { it.value.get() == null }}")
         assertTrue(all.maxOf { it.doneAt.get()!! } - start < 4_000)
-        sent.forEach { (key, n) -> assertTrue(n.get() <= limits[key.first]!!, "$key got ${n.get()}") }
+        // after the second's budget at once, permits go at the even rate
+        val first = start / 1000
+        sent.forEach { (key, n) ->
+            val max = limits[key.first]!!
+            val allowed = if (key.second == first) 2 * max else max
+            assertTrue(n.get() <= allowed, "$key got ${n.get()}")
+        }
         assertEquals(466, ups.calls.size)
     }
 
