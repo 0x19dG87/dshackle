@@ -16,6 +16,7 @@ import io.emeraldpay.dshackle.reader.RequestReaderFactory
 import io.emeraldpay.dshackle.upstream.ChainException
 import io.emeraldpay.dshackle.upstream.ChainRequest
 import io.emeraldpay.dshackle.upstream.Multistream
+import io.emeraldpay.dshackle.upstream.RateLimitWait
 import io.emeraldpay.dshackle.upstream.Selector
 import io.emeraldpay.dshackle.upstream.Upstream
 import io.emeraldpay.dshackle.upstream.calls.CallMethods
@@ -55,6 +56,8 @@ class EthereumDirectReader(
 
     companion object {
         private val log = LoggerFactory.getLogger(EthereumDirectReader::class.java)
+
+        private val CALL_TIMEOUT: Duration = Duration.ofSeconds(5)
     }
 
     private val objectMapper: ObjectMapper = Global.objectMapper
@@ -85,7 +88,7 @@ class EthereumDirectReader(
             override fun read(key: Request<TransactionId>): Mono<Result<TxContainer>> {
                 val request = ChainRequest("eth_getTransactionByHash", ListParams(key.requestBy.toHex()))
                 return readWithQuorum(request, key.upstreamFilter.matcher, key.upstreamFilter.sort) // retries were removed because we use NotNullQuorum which handle errors too
-                    .timeout(Duration.ofSeconds(5), Mono.error(TimeoutException("Tx not read $key")))
+                    .timeout(readTimeout(), Mono.error(TimeoutException("Tx not read $key")))
                     .flatMap { result ->
                         val tx = objectMapper.readValue(result.data, TransactionJsonSnapshot::class.java)
                         if (tx == null) {
@@ -153,7 +156,7 @@ class EthereumDirectReader(
             override fun read(key: Request<TransactionId>): Mono<Result<ByteArray>> {
                 val request = ChainRequest("eth_getTransactionReceipt", ListParams(key.requestBy.toHex()))
                 return readWithQuorum(request, key.upstreamFilter.matcher, key.upstreamFilter.sort)
-                    .timeout(Duration.ofSeconds(5), Mono.error(TimeoutException("Receipt not read $key")))
+                    .timeout(readTimeout(), Mono.error(TimeoutException("Receipt not read $key")))
                     .flatMap { result ->
                         val receipt = objectMapper.readValue(result.data, TransactionReceiptJson::class.java)
                         if (receipt == null) {
@@ -217,7 +220,7 @@ class EthereumDirectReader(
         byHeight: Boolean,
     ): Mono<Result<BlockContainer>> {
         return readWithQuorum(request, matcher, sort)
-            .timeout(Duration.ofSeconds(5), Mono.error(TimeoutException("Block not read $id")))
+            .timeout(readTimeout(), Mono.error(TimeoutException("Block not read $id")))
             .retryWhen(Retry.fixedDelay(3, Duration.ofMillis(200)))
             .flatMap { result ->
                 val block = objectMapper.readValue(result.data, BlockJson::class.java) as BlockJson<TransactionRefJson>?
@@ -276,4 +279,7 @@ class EthereumDirectReader(
         val requestBy: T,
         val upstreamFilter: Selector.UpstreamFilter,
     )
+
+    // the call itself, plus the time a request may wait for a free rate-limit permit
+    private fun readTimeout(): Duration = CALL_TIMEOUT.plus(RateLimitWait.limit)
 }

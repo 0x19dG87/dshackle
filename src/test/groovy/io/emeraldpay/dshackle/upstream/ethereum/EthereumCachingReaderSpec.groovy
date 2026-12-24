@@ -488,4 +488,33 @@ class EthereumDirectReaderSpec extends Specification {
                 .verify(Duration.ofSeconds(1))
     }
 
+
+    def "Receipt read waits for a free rate-limit permit longer than the call timeout"() {
+        setup:
+        def txHash = "0x99e52a94cfdf83a5bdadcd2e25c71574a5a24fa4df56a33f9f8b5cb6fa0ac657"
+        def receipt = '{"transactionHash":"' + txHash + '","blockHash":"' + hash1 + '","blockNumber":"0x64","logs":[],"status":"0x1"}'
+        def calls = Stub(Factory) {
+            create() >> new DefaultEthereumMethods(Chain.ETHEREUM__MAINNET)
+        }
+        EthereumDirectReader reader = new EthereumDirectReader(
+                Stub(Multistream), Caches.default(), new CurrentBlockCache(), calls
+        )
+        // 5s of waiting for a permit plus 2s for the call itself
+        reader.requestReaderFactory = Stub(RequestReaderFactory) {
+            create(_) >> Stub(RequestReader) {
+                // made at the call, so it runs on the virtual clock
+                read(_) >> { Mono.delay(Duration.ofSeconds(7)).thenReturn(
+                        new RequestReader.Result(receipt.bytes, null, 1, data, null)) }
+            }
+        }
+        when:
+        def act = StepVerifier.withVirtualTime {
+            reader.receiptReader.read(new EthereumDirectReader.Request<TransactionId>(TransactionId.from(txHash), Selector.UpstreamFilter.default))
+        }
+        then:
+        act.thenAwait(Duration.ofSeconds(8))
+                .expectNextCount(1)
+                .expectComplete()
+                .verify(Duration.ofSeconds(2))
+    }
 }
