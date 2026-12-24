@@ -288,9 +288,13 @@ class FilteredApis(
     private fun accept(up: Upstream): Boolean {
         val upstreamId = up.getId()
 
-        // Skip upstreams paused after a rate-limit or auth error, or out of their daily budget
+        // Skip upstreams paused after a rate-limit or auth error, or out of their daily budget.
+        // Only one the matcher accepts makes a null a guess: a paused upstream behind the requested block
+        // (a key paused for hours has a stale head) couldn't have answered it either
         if (up.getGate()?.isOpen() == false) {
-            paused = true
+            if (internalMatcher.matchesWithCause(up).matched()) {
+                paused = true
+            }
             return false
         }
 

@@ -34,7 +34,7 @@ class NoResponseNullTest {
     private val request = ChainRequest("eth_getBlockByNumber", ListParams("0x64", false))
 
     private val behindKnobs = RateLimitTestUpstreams.Knobs(matches = false)
-    private val matcher = RateLimitTestUpstreams.KnobMatcher(mapOf("behind" to behindKnobs))
+    private val matcher = RateLimitTestUpstreams.KnobMatcher(mapOf("behind" to behindKnobs, "paused-behind" to behindKnobs))
 
     private fun exhausted() = UpstreamRateLimiter(1) { 1_000_000L }.also { it.tryAcquire() }
 
@@ -70,5 +70,16 @@ class NoResponseNullTest {
         val err = res.exceptionOrNull()
         assertTrue(err is RpcException, "expected an error, got $res")
         assertEquals("No response for method eth_getBlockByNumber: upstreams are paused", (err as RpcException).rpcMessage)
+    }
+
+    @Test
+    fun `null when the paused upstream is behind the block too`() {
+        // a key paused for hours after 401/403: its head is stale, it couldn't have the block either
+        val gate = UpstreamGate("paused-behind", null, null)
+        gate.onHttpStatus(401, null)
+        val res = read(ups.upstream("behind", knobs = behindKnobs), ups.upstream("paused-behind", gate = gate, knobs = behindKnobs))
+
+        assertArrayEquals(Global.nullValue, res.getOrThrow())
+        assertTrue(ups.calls.isEmpty())
     }
 }
