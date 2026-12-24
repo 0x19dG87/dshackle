@@ -252,4 +252,24 @@ class UpstreamGateTest {
             .expectNextCount(1)
             .verifyComplete()
     }
+
+    @Test
+    fun `error of a method probe doesn't pause the upstream`() {
+        val gate = UpstreamGate("up", null, null, TestClock())
+        val forbidden = object : ChainReader {
+            override fun read(key: ChainRequest): Mono<ChainResponse> =
+                Mono.error(io.emeraldpay.dshackle.upstream.ChainException(1, "forbidden"))
+        }
+        val reader = GatedReader(forbidden, gate)
+
+        StepVerifier.create(reader.read(ChainRequest("trace_callMany", ListParams())).contextWrite { it.put(UpstreamGate.PROBE, true) })
+            .expectError()
+            .verify()
+        assertTrue(gate.isOpen())
+
+        StepVerifier.create(reader.read(ChainRequest("eth_blockNumber", ListParams())))
+            .expectError()
+            .verify()
+        assertFalse(gate.isOpen())
+    }
 }

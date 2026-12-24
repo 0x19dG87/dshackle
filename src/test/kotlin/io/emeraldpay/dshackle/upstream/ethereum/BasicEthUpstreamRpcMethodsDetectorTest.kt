@@ -486,4 +486,33 @@ class BasicEthUpstreamRpcMethodsDetectorTest {
             containsEntry("eth_getBlockReceipts", true)
         }
     }
+
+    @Test
+    fun `method refused with 403 is detected as unsupported, as a probe`() {
+        val probes = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        val reader = object : ChainReader {
+            override fun read(key: ChainRequest): Mono<ChainResponse> = Mono.deferContextual { ctx ->
+                probes[key.method] = ctx.hasKey(io.emeraldpay.dshackle.upstream.UpstreamGate.PROBE)
+                when (key.method) {
+                    "rpc_modules" -> Mono.just(ChainResponse(null, ChainCallError(32601, "the method rpc_modules does not exist/is not available")))
+                    "trace_callMany" -> Mono.error(io.emeraldpay.dshackle.upstream.ChainException(1, "HTTP Code: 403"))
+                    else -> Mono.just(ChainResponse(null, ChainCallError(32602, "missing value for required argument 0")))
+                }
+            }
+        }
+        val upstream =
+            mock<Upstream> {
+                on { getIngressReader() } doReturn reader
+                on { getChain() } doReturn Chain.ETHEREUM__MAINNET
+            }
+        val detector = BasicEthUpstreamRpcMethodsDetector(upstream, mock<UpstreamsConfig.Upstream<*>> { })
+
+        val detected = detector.detectRpcMethods().block()!!
+
+        Assertions.assertThat(detected).containsEntry("trace_callMany", false)
+        Assertions.assertThat(detected).containsEntry("eth_getBlockReceipts", true)
+        // every detection call is marked, so its 401/403 doesn't pause the upstream
+        Assertions.assertThat(probes).containsEntry("rpc_modules", true)
+        Assertions.assertThat(probes.values).containsOnly(true)
+    }
 }

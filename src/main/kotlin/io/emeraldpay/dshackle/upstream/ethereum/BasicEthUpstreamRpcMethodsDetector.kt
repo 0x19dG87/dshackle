@@ -6,6 +6,7 @@ import io.emeraldpay.dshackle.config.UpstreamsConfig
 import io.emeraldpay.dshackle.upstream.ChainRequest
 import io.emeraldpay.dshackle.upstream.ChainResponse
 import io.emeraldpay.dshackle.upstream.Upstream
+import io.emeraldpay.dshackle.upstream.UpstreamGate
 import io.emeraldpay.dshackle.upstream.UpstreamRpcMethodsDetector
 import io.emeraldpay.dshackle.upstream.calls.DefaultEthereumMethods
 import io.emeraldpay.dshackle.upstream.rpcclient.CallParams
@@ -21,6 +22,7 @@ class BasicEthUpstreamRpcMethodsDetector(
             .getIngressReader()
             .read(ChainRequest("rpc_modules", ListParams()))
             .flatMap(ChainResponse::requireResult)
+            .contextWrite { it.put(UpstreamGate.PROBE, true) }
             .map(::parseRpcModules)
             // force check all methods from rpcMethods
             .zipWith(detectByMethod()) { a, b ->

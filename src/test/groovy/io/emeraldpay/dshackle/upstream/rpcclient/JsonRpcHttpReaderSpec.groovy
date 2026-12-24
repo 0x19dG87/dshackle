@@ -143,4 +143,25 @@ class JsonRpcHttpReaderSpec extends Specification {
         }
     }
 
+
+    def "A 403 reaches the status listener, except for a method probe"() {
+        setup:
+        def client = new JsonRpcHttpReader("localhost:${mockServer.port}", 50, 50, metrics, Schedulers.boundedElastic(), null, null, [:], Duration.ofSeconds(60))
+        def statuses = []
+        client.httpStatusListener = { Integer code, String retry -> statuses.add(code); kotlin.Unit.INSTANCE }
+        mockServer.when(HttpRequest.request()).respond(HttpResponse.response().withStatusCode(403).withBody("forbidden"))
+        when:
+        client.read(new ChainRequest("trace_callMany", new ListParams()))
+                .contextWrite { it.put(io.emeraldpay.dshackle.upstream.UpstreamGate.PROBE, true) }
+                .onErrorResume { reactor.core.publisher.Mono.empty() }
+                .block(Duration.ofSeconds(5))
+        then:
+        statuses == []
+        when:
+        client.read(new ChainRequest("eth_blockNumber", new ListParams()))
+                .onErrorResume { reactor.core.publisher.Mono.empty() }
+                .block(Duration.ofSeconds(5))
+        then:
+        statuses == [403]
+    }
 }

@@ -348,6 +348,8 @@ An internal call is skipped instead of sent only when internal calls alone are o
 * After a rate-limit answer (HTTP 429 or 402, or an error such as "rate limit", "too many requests", "quota") the upstream is paused:
 for the `Retry-After` time when the upstream sends it, else 5 seconds, doubled after each failure up to 10 minutes.
 * After an auth error (HTTP 401 or 403, "unauthorized", "invalid api key") the upstream is paused for 10 minutes, doubled up to 1 hour.
+The calls that detect supported methods at start (`rpc_modules`, `trace_callMany`, `eth_simulateV1`, ...) never pause it:
+providers refuse a method their plan doesn't include with 401/403. Such a method is marked as not supported instead.
 * No call is sent to a paused upstream. When the pause ends, a single real call goes through as a trial: success ends the pause, another limit error starts a longer one.
 * Pauses are per upstream. Other upstreams with the same `provider` label stay in use, so several keys of one provider are paused one by one.
 * For a provider that limits all keys together (by IP or account), set `group-cooldown: true` in the options of its upstreams.

@@ -22,6 +22,7 @@ abstract class UpstreamRpcMethodsDetector(
             "The method ([A-Za-z0-9_]+) is not available",
             "The method '([A-Za-z0-9_]+)' is not supported.",
             "No response for method ([A-Za-z0-9_]+)",
+            "HTTP Code: 40[13]",
         ).map { s -> s.toRegex() }
 
     private val availableRegexps =
@@ -45,11 +46,14 @@ abstract class UpstreamRpcMethodsDetector(
                             .map {
                                 method to true
                             }
+                            .contextWrite { it.put(UpstreamGate.PROBE, true) }
                             .onErrorResume { err ->
                                 val methodAvailableError =
                                     availableRegexps.any { s -> s.containsMatchIn(err.message ?: "") }
+                                // a provider refuses a method of a plan it doesn't include with 401/403
                                 val methodNotAvailableError =
-                                    notAvailableRegexps.any { s -> s.containsMatchIn(err.message ?: "") }
+                                    notAvailableRegexps.any { s -> s.containsMatchIn(err.message ?: "") } ||
+                                        (err is ChainException && UpstreamGate.classify(err.error) == UpstreamGate.Kind.AUTH)
 
                                 if (methodAvailableError) {
                                     log.error("$method failed with ${err.message}, detect as true")

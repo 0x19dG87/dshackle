@@ -36,6 +36,10 @@ class UpstreamGate(
         private val log = LoggerFactory.getLogger(UpstreamGate::class.java)
 
         const val ROUTED = "dshackle.gate.routed"
+
+        // a call that probes whether the upstream supports a method: providers refuse an unpaid method with
+        // 401/403, which says nothing about the key, so its errors don't pause the upstream
+        const val PROBE = "dshackle.gate.probe"
         const val CODE_GATE_CLOSED = -32090
 
         private val INTERNAL_AHEAD_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(1)
@@ -282,10 +286,13 @@ class GatedReader(
             if (reason != null) {
                 gate.refused(key, reason)
             } else {
+                val probe = ctx.hasKey(UpstreamGate.PROBE)
                 delegate.read(key)
                     .doOnNext { gate.onSuccess() }
                     .doOnError { err ->
-                        if (err is ChainException) {
+                        if (probe) {
+                            // the method's error, not the key's
+                        } else if (err is ChainException) {
                             gate.onError(err.error)
                         } else {
                             gate.onOtherError()

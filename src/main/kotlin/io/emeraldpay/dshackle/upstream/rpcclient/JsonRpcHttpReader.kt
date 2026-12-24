@@ -20,6 +20,7 @@ import io.emeraldpay.dshackle.upstream.ChainRequest
 import io.emeraldpay.dshackle.upstream.ChainResponse
 import io.emeraldpay.dshackle.upstream.HttpReader
 import io.emeraldpay.dshackle.upstream.RequestMetrics
+import io.emeraldpay.dshackle.upstream.UpstreamGate
 import io.emeraldpay.dshackle.upstream.ethereum.rpc.RpcResponseError
 import io.emeraldpay.dshackle.upstream.rpcclient.stream.JsonRpcStreamParser
 import io.emeraldpay.dshackle.upstream.stream.AggregateResponse
@@ -53,7 +54,9 @@ class JsonRpcHttpReader @JvmOverloads constructor(
     private val parser = ResponseRpcParser()
     private val streamParser = JsonRpcStreamParser()
 
-    private fun execute(request: ChainRequest): Mono<out Response> {
+    private fun execute(request: ChainRequest, probe: Boolean): Mono<out Response> {
+        // a refused method probe says nothing about the key
+        val statusListener = if (probe) null else httpStatusListener
         val bytesRequest = request.toJson()
 
         val response = httpClient
@@ -65,7 +68,7 @@ class JsonRpcHttpReader @JvmOverloads constructor(
             response.response { header, bytes ->
                 val statusCode = header.status().code()
                 if (statusCode != 200) {
-                    httpStatusListener?.invoke(statusCode, header.responseHeaders().get("Retry-After"))
+                    statusListener?.invoke(statusCode, header.responseHeaders().get("Retry-After"))
                 }
 
                 bytes.aggregate().asByteArray()
@@ -77,7 +80,7 @@ class JsonRpcHttpReader @JvmOverloads constructor(
         } else {
             response.responseConnection { t, u ->
                 if (t.status().code() != 200) {
-                    httpStatusListener?.invoke(t.status().code(), t.responseHeaders().get("Retry-After"))
+                    statusListener?.invoke(t.status().code(), t.responseHeaders().get("Retry-After"))
                 }
                 streamParser.streamParse(
                     t.status().code(),
@@ -98,7 +101,9 @@ class JsonRpcHttpReader @JvmOverloads constructor(
                     startTime.start()
                 }
             }
-            .flatMap(this@JsonRpcHttpReader::execute)
+            .flatMap { request ->
+                Mono.deferContextual { ctx -> execute(request, ctx.hasKey(UpstreamGate.PROBE)) }
+            }
             .doOnNext {
                 if (startTime.isStarted) {
                     metrics?.timer(key.method)?.record(startTime.nanoTime, TimeUnit.NANOSECONDS)
